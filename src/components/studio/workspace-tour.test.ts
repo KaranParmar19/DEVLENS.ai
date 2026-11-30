@@ -24,16 +24,26 @@ const FORBIDDEN_BUZZWORDS = [
 
 describe("workspace-tour-config", () => {
   beforeEach(() => {
-    const store = new Map<string, string>();
+    const localStore = new Map<string, string>();
+    const sessionStore = new Map<string, string>();
     Object.defineProperty(globalThis, "window", {
       value: {
         localStorage: {
-          getItem: (k: string) => store.get(k) ?? null,
+          getItem: (k: string) => localStore.get(k) ?? null,
           setItem: (k: string, v: string) => {
-            store.set(k, v);
+            localStore.set(k, v);
           },
           removeItem: (k: string) => {
-            store.delete(k);
+            localStore.delete(k);
+          },
+        },
+        sessionStorage: {
+          getItem: (k: string) => sessionStore.get(k) ?? null,
+          setItem: (k: string, v: string) => {
+            sessionStore.set(k, v);
+          },
+          removeItem: (k: string) => {
+            sessionStore.delete(k);
           },
         },
       },
@@ -74,13 +84,23 @@ describe("workspace-tour-config", () => {
     expect(steps[0].title).toBe("Indexed this repository");
   });
 
-  it("persists and resets completion state safely in localStorage", () => {
-    expect(hasCompletedWorkspaceTour()).toBe(false);
-    markWorkspaceTourCompleted();
-    expect(window.localStorage.getItem(WORKSPACE_TOUR_STORAGE_KEY)).toBe("done");
-    expect(hasCompletedWorkspaceTour()).toBe(true);
-    resetWorkspaceTour();
-    expect(hasCompletedWorkspaceTour()).toBe(false);
+  it("persists and resets completion state safely in localStorage and sessionStorage", () => {
+    expect(hasCompletedWorkspaceTour("KaranParmar19/Lantern")).toBe(false);
+    markWorkspaceTourCompleted("KaranParmar19/Lantern");
+    expect(window.localStorage.getItem("devlens-tour-karanparmar19_lantern")).toBe("done");
+    expect(window.sessionStorage.getItem("devlens-tour-karanparmar19_lantern")).toBe("done");
+    expect(hasCompletedWorkspaceTour("KaranParmar19/Lantern")).toBe(true);
+    // Other repo is not blocked
+    expect(hasCompletedWorkspaceTour("facebook/react")).toBe(false);
+
+    resetWorkspaceTour("KaranParmar19/Lantern");
+    expect(hasCompletedWorkspaceTour("KaranParmar19/Lantern")).toBe(false);
+  });
+
+  it("cleans up stale legacy devlens-studio-tour-v1 global lock so returning users are not blocked", () => {
+    window.localStorage.setItem("devlens-studio-tour-v1", "done");
+    expect(hasCompletedWorkspaceTour("KaranParmar19/Lantern")).toBe(false);
+    expect(window.localStorage.getItem("devlens-studio-tour-v1")).toBeNull();
   });
 
   it("centers the popover when targetRect is null or placement is center", () => {

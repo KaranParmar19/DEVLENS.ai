@@ -21,6 +21,7 @@ import { WorkspaceTour } from "./workspace-tour";
 import {
   hasCompletedWorkspaceTour,
   markWorkspaceTourCompleted,
+  resetWorkspaceTour,
   type TourStepStateSync,
 } from "./workspace-tour-config";
 import {
@@ -145,13 +146,24 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
   // First-run post-parse interactive workspace tour state
   const [tourOpen, setTourOpen] = useState(false);
   const tourAutoTriggeredRef = useRef(false);
+  const liveAnalysisCompletedRef = useRef(false);
   const preTourPanelsRef = useRef<{ explorer: boolean; copilot: boolean } | null>(null);
   const panelStateRef = useRef({ explorer: explorerCollapsed, copilot: copilotCollapsed });
   panelStateRef.current = { explorer: explorerCollapsed, copilot: copilotCollapsed };
 
+  // When a live repository analysis completes, reset tour state so the user is guided through the new workspace
+  useEffect(() => {
+    if (analysisState.isComplete && !liveAnalysisCompletedRef.current) {
+      liveAnalysisCompletedRef.current = true;
+      resetWorkspaceTour(repoLabel);
+      tourAutoTriggeredRef.current = false;
+    }
+  }, [analysisState.isComplete, repoLabel]);
+
+  // Automatically pop the guided walkthrough when entering the studio if not already completed for this repository
   useEffect(() => {
     if (!isStudioVisible || tourAutoTriggeredRef.current) return;
-    if (hasCompletedWorkspaceTour()) {
+    if (hasCompletedWorkspaceTour(repoLabel)) {
       tourAutoTriggeredRef.current = true;
       return;
     }
@@ -164,7 +176,7 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
     }, 450);
 
     return () => window.clearTimeout(timer);
-  }, [isStudioVisible]);
+  }, [isStudioVisible, repoLabel]);
 
   const handleStartTour = useCallback(() => {
     preTourPanelsRef.current = {
@@ -202,17 +214,17 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
   }, []);
 
   const handleCompleteTour = useCallback(() => {
-    markWorkspaceTourCompleted();
+    markWorkspaceTourCompleted(repoLabel);
     setTourOpen(false);
     restoreMobilePanelsAfterTour();
     showToast("Tour complete. Reopen anytime from Tour in the top bar.");
-  }, [restoreMobilePanelsAfterTour, showToast]);
+  }, [repoLabel, restoreMobilePanelsAfterTour, showToast]);
 
   const handleSkipTour = useCallback(() => {
-    markWorkspaceTourCompleted();
+    markWorkspaceTourCompleted(repoLabel);
     setTourOpen(false);
     restoreMobilePanelsAfterTour();
-  }, [restoreMobilePanelsAfterTour]);
+  }, [repoLabel, restoreMobilePanelsAfterTour]);
 
   const fetchOnboardingDoc = useCallback(() => {
     const sid = analysisState.sessionId ?? sessionId;

@@ -447,6 +447,7 @@ function DashboardPage() {
 
     return (
       <StudioWorkspace
+        key={repo}
         repoUrl={repo}
         jobId={jobId}
         sessionId={sessionId}

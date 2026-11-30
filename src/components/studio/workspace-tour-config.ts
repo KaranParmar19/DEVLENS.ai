@@ -1,6 +1,12 @@
 import type { StudioTab } from "./studio-types";
 
-export const WORKSPACE_TOUR_STORAGE_KEY = "devlens-studio-tour-v1";
+export const WORKSPACE_TOUR_STORAGE_KEY = "devlens-studio-tour-v2";
+
+export function getTourStorageKey(repoLabel?: string): string {
+  if (!repoLabel) return WORKSPACE_TOUR_STORAGE_KEY;
+  const clean = repoLabel.trim().replace(/[^a-zA-Z0-9_-]/g, "_").toLowerCase();
+  return clean ? `devlens-tour-${clean}` : WORKSPACE_TOUR_STORAGE_KEY;
+}
 
 export type TourPlacement = "bottom" | "top" | "left" | "right" | "center";
 
@@ -111,28 +117,41 @@ export function buildWorkspaceTourSteps(repoLabel: string): WorkspaceTourStep[] 
   ];
 }
 
-export function hasCompletedWorkspaceTour(): boolean {
+export function hasCompletedWorkspaceTour(repoLabel?: string): boolean {
   if (typeof window === "undefined") return true;
   try {
-    return window.localStorage.getItem(WORKSPACE_TOUR_STORAGE_KEY) === "done";
+    // Clean up legacy v1 global key if present so returning users are not permanently locked out
+    if (window.localStorage?.getItem("devlens-studio-tour-v1")) {
+      window.localStorage.removeItem("devlens-studio-tour-v1");
+    }
+    const key = getTourStorageKey(repoLabel);
+    if (window.sessionStorage?.getItem(key) === "done") return true;
+    return window.localStorage?.getItem(key) === "done";
   } catch {
     return false;
   }
 }
 
-export function markWorkspaceTourCompleted(): void {
+export function markWorkspaceTourCompleted(repoLabel?: string): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(WORKSPACE_TOUR_STORAGE_KEY, "done");
+    window.localStorage?.removeItem("devlens-studio-tour-v1");
+    const key = getTourStorageKey(repoLabel);
+    window.sessionStorage?.setItem(key, "done");
+    window.localStorage?.setItem(key, "done");
   } catch {
     // Ignore storage quota or private browsing errors
   }
 }
 
-export function resetWorkspaceTour(): void {
+export function resetWorkspaceTour(repoLabel?: string): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.removeItem(WORKSPACE_TOUR_STORAGE_KEY);
+    const key = getTourStorageKey(repoLabel);
+    window.sessionStorage?.removeItem(key);
+    window.localStorage?.removeItem(key);
+    window.localStorage?.removeItem("devlens-studio-tour-v1");
+    window.localStorage?.removeItem(WORKSPACE_TOUR_STORAGE_KEY);
   } catch {
     // Ignore storage errors
   }
