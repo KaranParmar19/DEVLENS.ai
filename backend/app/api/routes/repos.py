@@ -8,16 +8,19 @@ BUG-12 FIX: branch always updated from submitted payload; DB upsert uses
 M-03  FIX:  Concurrent POSTs for the same URL handled gracefully.
 """
 
+import json
 import uuid
+from datetime import datetime, timedelta, timezone
 from kombu.exceptions import OperationalError as KombuOperationalError
+import redis.asyncio as aioredis
 import structlog
-from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.api.deps import get_db, require_api_key, get_current_user
+from app.config import get_settings
 from app.models.repository import Repository, RepoStatus
 from app.models.analysis_job import AnalysisJob, JobStatus
 from app.models.session import Session
@@ -28,6 +31,7 @@ from httpx import HTTPStatusError
 from app.tasks.celery_app import celery_app
 
 logger = structlog.get_logger(__name__)
+settings = get_settings()
 router = APIRouter()
 
 
@@ -114,12 +118,133 @@ async def analyze_repo(
         repo.default_branch = payload.branch
         await db.flush()
 
+    # FAST PATH 1: Already indexed at the exact same commit SHA with a valid graph cache.
+    # Bypass the Celery queue completely so reopening an indexed repo is instant.
+    if (
+        repo.status == RepoStatus.READY
+        and repo.latest_commit_sha
+        and repo.latest_commit_sha == meta.latest_commit_sha
+        and repo.graph_cache is not None
+    ):
+        now = datetime.now(timezone.utc)
+        session = Session(
+            repo_id=repo.id,
+            user_id=current_user.id if current_user else None,
+        )
+        db.add(session)
+        await db.flush()
+
+        job = AnalysisJob(
+            repo_id=repo.id,
+            session_id=session.id,
+            status=JobStatus.COMPLETE,
+            current_step="Indexing for Q&A",
+            current_step_index=4,
+            progress_pct=100,
+            started_at=now,
+            completed_at=now,
+        )
+        db.add(job)
+        await db.commit()
+        await db.refresh(session)
+        await db.refresh(job)
+
+        # Seed Redis backlog so WebSocket /ws/jobs/{job_id} receives complete immediately
+        try:
+            r = aioredis.from_url(settings.redis_url, decode_responses=True)
+            try:
+                backlog_key = f"job_backlog:{job.id}"
+                complete_payload = json.dumps({
+                    "type": "complete",
+                    "session_id": str(session.id),
+                    "job_id": str(job.id),
+                })
+                await r.rpush(backlog_key, complete_payload)
+                await r.expire(backlog_key, 300)
+            finally:
+                await r.aclose()
+        except Exception as exc:
+            logger.debug("cache_hit_redis_seed_skipped", job_id=str(job.id), error=str(exc))
+
+        logger.info(
+            "repo_analysis_cache_hit",
+            full_name=canonical_full_name,
+            job_id=str(job.id),
+            session_id=str(session.id),
+            commit_sha=meta.latest_commit_sha,
+        )
+
+        return RepoResponse(
+            id=repo.id,
+            full_name=repo.full_name,
+            owner=repo.owner,
+            name=repo.name,
+            url=repo.url,
+            description=repo.description,
+            stars=repo.stars,
+            forks=repo.forks,
+            languages=repo.languages or {},
+            is_monorepo=repo.is_monorepo,
+            status=repo.status.value,
+            session_id=session.id,
+            job_id=job.id,
+        )
+
+    # FAST PATH 2: Deduplicate active QUEUED/RUNNING jobs for the same repository
+    # so page reloads or double-clicks never stack duplicate tasks in the Redis queue.
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=settings.ingestion_timeout_seconds)
+    active_job_res = await db.execute(
+        select(AnalysisJob)
+        .where(
+            AnalysisJob.repo_id == repo.id,
+            AnalysisJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+            AnalysisJob.created_at >= cutoff,
+            AnalysisJob.session_id.is_not(None),
+        )
+        .order_by(AnalysisJob.created_at.desc())
+        .limit(1)
+    )
+    active_job = active_job_res.scalar_one_or_none()
+    if active_job and active_job.session_id:
+        can_reuse = not meta.is_private
+        if meta.is_private and current_user:
+            sess_res = await db.execute(
+                select(Session).where(Session.id == active_job.session_id)
+            )
+            existing_sess = sess_res.scalar_one_or_none()
+            can_reuse = bool(existing_sess and existing_sess.user_id == current_user.id)
+
+        if can_reuse:
+            logger.info(
+                "repo_analysis_deduplicated",
+                full_name=canonical_full_name,
+                job_id=str(active_job.id),
+                session_id=str(active_job.session_id),
+                existing_status=active_job.status.value,
+            )
+            return RepoResponse(
+                id=repo.id,
+                full_name=repo.full_name,
+                owner=repo.owner,
+                name=repo.name,
+                url=repo.url,
+                description=repo.description,
+                stars=repo.stars,
+                forks=repo.forks,
+                languages=repo.languages or {},
+                is_monorepo=repo.is_monorepo,
+                status=repo.status.value,
+                session_id=active_job.session_id,
+                job_id=active_job.id,
+            )
+
     # Create a session for this analysis run
     session = Session(
         repo_id=repo.id,
         user_id=current_user.id if current_user else None,
     )
     db.add(session)
+    await db.flush()
 
     # Create the analysis job row
     job = AnalysisJob(
@@ -129,8 +254,9 @@ async def analyze_repo(
     )
     db.add(job)
 
-    # Set repo status to INDEXING
-    repo.status = RepoStatus.INDEXING
+    # Preserve READY status if a valid cache already exists until the worker replaces it
+    if repo.status != RepoStatus.READY:
+        repo.status = RepoStatus.INDEXING
 
     await db.commit()
     await db.refresh(repo)

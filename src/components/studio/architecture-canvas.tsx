@@ -17,7 +17,7 @@ export function ArchitectureCanvas({
   activeFile,
   onSelectNode,
   onAskCopilotAboutFile,
-  theme = "dark",
+  theme = "light",
 }: ArchitectureCanvasProps) {
   const isLight = theme === "light";
   const containerRef = useRef<HTMLDivElement>(null);

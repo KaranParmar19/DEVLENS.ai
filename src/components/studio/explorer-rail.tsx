@@ -22,7 +22,7 @@ export function ExplorerRail({
   collapsed,
   onToggleCollapse,
   width = 260,
-  theme = "dark",
+  theme = "light",
 }: ExplorerRailProps) {
   const [tab, setTab] = useState<ExplorerTab>("files");
   const [filter, setFilter] = useState("");

@@ -47,14 +47,14 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
   const [activeFile, setActiveFile] = useState<string | null>(null);
   const [branch, setBranch] = useState("main");
   const [selectedLang, setSelectedLang] = useState<string | null>(null);
-  // Deterministic SSR defaults; hydrated from localStorage & viewport in useEffect below
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  // Deterministic SSR default: light (white) theme; user toggle persisted in localStorage
+  const [theme, setTheme] = useState<"dark" | "light">("light");
 
   const toggleTheme = useCallback(() => {
     setTheme((curr) => {
       const next = curr === "dark" ? "light" : "dark";
       if (typeof window !== "undefined") {
-        localStorage.setItem("devlens-studio-theme", next);
+        localStorage.setItem("devlens-studio-theme-v2", next);
       }
       return next;
     });
@@ -106,7 +106,11 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      const savedTheme = localStorage.getItem("devlens-studio-theme");
+      // Migrate off legacy dark-default key so studio opens in white (light) theme by default
+      if (localStorage.getItem("devlens-studio-theme")) {
+        localStorage.removeItem("devlens-studio-theme");
+      }
+      const savedTheme = localStorage.getItem("devlens-studio-theme-v2");
       if (savedTheme === "light" || savedTheme === "dark") {
         setTheme(savedTheme);
       }
@@ -465,6 +469,8 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
         progressPct={analysisState.progressPct}
         repoMeta={analysisState.repoMeta}
         jobId={analysisState.jobId}
+        isQueued={analysisState.isQueued}
+        statusMessage={analysisState.statusMessage}
         error={analysisState.error}
         onRetry={() => startAnalysis(repoUrl)}
         onCancel={onClose}

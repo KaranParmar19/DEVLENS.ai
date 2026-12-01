@@ -418,8 +418,8 @@ function DashboardPage() {
           style={{
             position: "fixed",
             inset: 0,
-            backgroundColor: "#08080a",
-            color: "#f4f4f5",
+            backgroundColor: "#ffffff",
+            color: "#09090b",
             display: "grid",
             placeItems: "center",
             fontFamily: "var(--mf-mono, monospace)",

@@ -10,7 +10,7 @@ BUG-07 FIX: upsert_chunks now commits in sub-batches so each batch
 
 import uuid
 import structlog
-from sqlalchemy import select, delete, func, or_
+from sqlalchemy import select, delete, func, or_, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.code_chunk import CodeChunk
@@ -22,9 +22,29 @@ from app.config import get_settings
 logger = structlog.get_logger(__name__)
 settings = get_settings()
 
-# Sub-batch size for DB inserts - commit every N chunks so progress
-# is durable even if the Celery task is killed mid-ingestion.
+# Sub-batch size for Core bulk DB inserts
 DB_INSERT_BATCH_SIZE = 500
+# Hard cap on total stored chunks per repository so giant monorepos (e.g. 12k+ chunks)
+# complete quickly without exceeding ingestion timeouts or DB memory limits.
+MAX_CHUNKS_TO_STORE = 4000
+
+
+def _prioritize_chunks(chunks: list[Chunk], limit: int) -> list[Chunk]:
+    """Keep up to `limit` chunks, prioritizing application source files over test/docs fixtures."""
+    if len(chunks) <= limit:
+        return chunks
+
+    def _is_secondary(path: str) -> bool:
+        p = path.lower().replace("\\", "/")
+        parts = p.split("/")
+        return any(
+            seg in ("test", "tests", "__tests__", "spec", "specs", "docs", "doc", "examples", "fixtures")
+            for seg in parts[:-1]
+        ) or parts[-1].startswith("test_") or ".test." in parts[-1] or ".spec." in parts[-1]
+
+    primary = [c for c in chunks if not _is_secondary(c.file_path)]
+    secondary = [c for c in chunks if _is_secondary(c.file_path)]
+    return (primary + secondary)[:limit]
 
 
 class VectorStore:
@@ -53,6 +73,15 @@ class VectorStore:
             if delete_existing:
                 await self.delete_all(commit=True)
             return 0
+
+        if len(chunks) > MAX_CHUNKS_TO_STORE:
+            logger.warning(
+                "chunk_storage_cap_applied",
+                repo_id=str(self.repo_id),
+                original=len(chunks),
+                cap=MAX_CHUNKS_TO_STORE,
+            )
+            chunks = _prioritize_chunks(chunks, MAX_CHUNKS_TO_STORE)
 
         total_stored = 0
 
@@ -88,37 +117,37 @@ class VectorStore:
                     delete(CodeChunk).where(CodeChunk.repo_id == self.repo_id)
                 )
 
-            # Insert in DB_INSERT_BATCH_SIZE sub-batches within a single transaction
+            # Fast Core bulk insert in DB_INSERT_BATCH_SIZE sub-batches within a single transaction
             for batch_start in range(0, len(chunks), DB_INSERT_BATCH_SIZE):
                 batch_chunks = chunks[batch_start : batch_start + DB_INSERT_BATCH_SIZE]
                 batch_embeddings = embeddings[batch_start : batch_start + DB_INSERT_BATCH_SIZE]
 
-                db_chunks = [
-                    CodeChunk(
-                        repo_id=self.repo_id,
-                        file_path=chunk.file_path,
-                        language=chunk.language,
-                        chunk_index=chunk.chunk_index,
-                        content=chunk.content,
-                        token_count=chunk.token_count,
-                        chunk_type=chunk.chunk_type,
-                        symbol_name=chunk.symbol_name,
-                        start_line=chunk.start_line,
-                        end_line=chunk.end_line,
-                        embedding=embedding,
-                    )
+                rows = [
+                    {
+                        "id": uuid.uuid4(),
+                        "repo_id": self.repo_id,
+                        "file_path": chunk.file_path,
+                        "language": chunk.language,
+                        "chunk_index": chunk.chunk_index,
+                        "content": chunk.content,
+                        "token_count": chunk.token_count,
+                        "chunk_type": chunk.chunk_type,
+                        "symbol_name": chunk.symbol_name,
+                        "start_line": chunk.start_line,
+                        "end_line": chunk.end_line,
+                        "embedding": embedding,
+                    }
                     for chunk, embedding in zip(batch_chunks, batch_embeddings)
                 ]
 
-                self.db.add_all(db_chunks)
-                await self.db.flush()
-                total_stored += len(db_chunks)
+                await self.db.execute(insert(CodeChunk), rows)
+                total_stored += len(rows)
 
                 logger.info(
                     "chunks_upserted_batch",
                     repo_id=str(self.repo_id),
                     batch_start=batch_start,
-                    batch_count=len(db_chunks),
+                    batch_count=len(rows),
                     total_so_far=total_stored,
                 )
 

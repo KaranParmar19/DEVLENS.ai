@@ -35,7 +35,7 @@ export function CodeViewerDrawer({
   onClose,
   onSimulateBlastRadius,
   onAskCopilot,
-  theme = "dark",
+  theme = "light",
 }: CodeViewerDrawerProps) {
   const isLight = theme === "light";
   const [activeTab, setActiveTab] = useState<"symbols" | "code" | "topology">("symbols");

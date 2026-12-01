@@ -15,7 +15,7 @@ export function PanelResizer({
   side,
   onResize,
   onReset,
-  theme = "dark",
+  theme = "light",
   currentWidth,
   title = "Drag to resize panel, double-click to reset",
 }: PanelResizerProps) {

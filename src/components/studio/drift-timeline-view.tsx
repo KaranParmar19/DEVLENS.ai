@@ -16,7 +16,7 @@ export function DriftTimelineView({
   repoLabel,
   onSelectFile,
   onAskCopilot,
-  theme = "dark",
+  theme = "light",
 }: DriftTimelineViewProps) {
   const isLight = theme === "light";
   const [commits, setCommits] = useState<GitCommitItem[]>([]);

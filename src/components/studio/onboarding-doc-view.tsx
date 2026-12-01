@@ -803,7 +803,7 @@ export function OnboardingDocView({
   isAnalyzingRepo = false,
   error = null,
   onRetry,
-  theme = "dark",
+  theme = "light",
 }: OnboardingDocViewProps) {
   const [copied, setCopied] = useState(false);
   const [copiedBlockKey, setCopiedBlockKey] = useState<string | null>(null);

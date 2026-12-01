@@ -63,7 +63,7 @@ export function CopilotRail({
   graphData,
   activeFile,
   width = 340,
-  theme = "dark",
+  theme = "light",
 }: CopilotRailProps) {
   const isLight = theme === "light";
   const [input, setInput] = useState("");

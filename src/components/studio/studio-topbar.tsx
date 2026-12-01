@@ -32,7 +32,7 @@ export function StudioTopbar({
   onSelectLang,
   onExport,
   onClose,
-  theme = "dark",
+  theme = "light",
   onToggleTheme,
   onStartTour,
 }: StudioTopbarProps) {

@@ -15,9 +15,13 @@ if [ "$RUN_MIGRATIONS" != "false" ]; then
 fi
 
 # Start Celery worker in background if enabled (default true for single-container setups)
+# Use threaded pool (default concurrency=3) so one large repository never blocks smaller jobs
+# while keeping memory footprint within single-container limits.
 if [ "$START_WORKER" != "false" ]; then
-    echo "[start.sh] Starting embedded Celery background worker..."
-    celery -A app.tasks.celery_app worker --loglevel=warning --concurrency=1 -Q ingestion,celery &
+    CELERY_POOL="${CELERY_POOL:-threads}"
+    CELERY_CONCURRENCY="${CELERY_CONCURRENCY:-3}"
+    echo "[start.sh] Starting embedded Celery background worker (pool=${CELERY_POOL}, concurrency=${CELERY_CONCURRENCY})..."
+    celery -A app.tasks.celery_app worker --loglevel=warning --pool="$CELERY_POOL" --concurrency="$CELERY_CONCURRENCY" -Q ingestion,celery &
 fi
 
 echo "[start.sh] Starting Uvicorn API server on port ${PORT:-8000}..."

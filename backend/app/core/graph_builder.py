@@ -233,8 +233,10 @@ class GraphBuilder:
 
     def _compute_layout(self) -> dict[str, tuple[float, float]]:
         """
-        Fruchterman-Reingold spring layout, normalised to 5-95% canvas range.
-        Falls back to circular layout for tiny graphs.
+        Compute normalised [5, 95] canvas coordinates for all graph nodes.
+        Uses Fruchterman-Reingold spring layout for small/medium graphs and
+        switches to an O(N) directory-clustered grid layout for large graphs
+        (>600 nodes) so massive repositories never stall CPU workers.
         """
         node_count = len(self.graph.nodes)
         if node_count == 0:
@@ -242,9 +244,24 @@ class GraphBuilder:
         if node_count == 1:
             return {list(self.graph.nodes)[0]: (50.0, 50.0)}
 
+        if node_count > 600:
+            sorted_nodes = sorted(self.graph.nodes)
+            cols = max(1, int(math.ceil(math.sqrt(node_count))))
+            rows = max(1, int(math.ceil(node_count / cols)))
+            x_denom = max(1, cols - 1)
+            y_denom = max(1, rows - 1)
+            return {
+                node: (
+                    round((idx % cols) / x_denom * 90 + 5, 1),
+                    round((idx // cols) / y_denom * 90 + 5, 1),
+                )
+                for idx, node in enumerate(sorted_nodes)
+            }
+
         try:
             k = 2.0 / math.sqrt(node_count) if node_count > 1 else 1.0
-            pos = nx.spring_layout(self.graph, seed=42, k=k, iterations=50)
+            iters = 50 if node_count <= 250 else 20
+            pos = nx.spring_layout(self.graph, seed=42, k=k, iterations=iters)
         except Exception:
             pos = nx.circular_layout(self.graph)
 
@@ -299,11 +316,26 @@ class GraphBuilder:
         return float(min(count, 100))
 
     def _detect_cycles(self) -> list[list[str]]:
-        """Detect circular dependency cycles in the directed graph."""
+        """Detect circular dependency cycles in the directed graph with bounded complexity."""
         try:
-            cycles = []
-            for cycle in nx.simple_cycles(self.graph):
-                cycles.append(cycle)
+            cycles: list[list[str]] = []
+            for scc in nx.strongly_connected_components(self.graph):
+                if len(scc) < 2:
+                    continue
+                if len(scc) > 80:
+                    # Huge cyclic cluster: extract one short representative cycle without exponential scan
+                    sub = self.graph.subgraph(scc)
+                    try:
+                        cycle_edges = nx.find_cycle(sub)
+                        cycles.append([u for u, _ in cycle_edges])
+                    except Exception:
+                        pass
+                else:
+                    sub = self.graph.subgraph(scc)
+                    for cycle in nx.simple_cycles(sub):
+                        cycles.append(cycle)
+                        if len(cycles) >= 20:
+                            return cycles
                 if len(cycles) >= 20:
                     break
             return cycles

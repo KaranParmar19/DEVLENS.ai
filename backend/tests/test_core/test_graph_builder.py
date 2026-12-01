@@ -160,3 +160,32 @@ def process(x):
     data = builder.build().model_dump()
     node = data["nodes"][0]
     assert node["complexity"] >= 4
+
+
+def test_large_graph_layout_is_fast_and_normalized():
+    """Large repos (>600 files) must use O(N) layout instead of stalling spring_layout."""
+    import time
+    large_files = {f"pkg/mod_{i:04d}.py": f"VALUE = {i}\n" for i in range(800)}
+    start = time.perf_counter()
+    data = GraphBuilder(large_files).build().model_dump()
+    elapsed = time.perf_counter() - start
+    assert len(data["nodes"]) == 800
+    assert elapsed < 3.0, f"Large graph layout took too long: {elapsed:.2f}s"
+    for node in data["nodes"]:
+        assert 5.0 <= node["x"] <= 95.0
+        assert 5.0 <= node["y"] <= 95.0
+
+
+def test_prioritize_chunks_prefers_source_over_tests():
+    """When capping massive repos, core source chunks are kept ahead of test fixtures."""
+    from app.core.chunker import Chunk
+    from app.rag.vector_store import _prioritize_chunks
+
+    chunks = [
+        Chunk(file_path="tests/test_a.py", language="Python", chunk_index=0, content="def test_a(): pass", token_count=5),
+        Chunk(file_path="src/app.py", language="Python", chunk_index=0, content="def run(): pass", token_count=5),
+        Chunk(file_path="docs/guide.md", language="Markdown", chunk_index=0, content="# Guide", token_count=2),
+        Chunk(file_path="src/router.py", language="Python", chunk_index=0, content="def route(): pass", token_count=5),
+    ]
+    kept = _prioritize_chunks(chunks, limit=2)
+    assert [c.file_path for c in kept] == ["src/app.py", "src/router.py"]

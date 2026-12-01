@@ -127,7 +127,7 @@ def _run_async(coro):
 @shared_task(
     bind=True,
     name="app.tasks.repo_tasks.ingest_repository",
-    max_retries=1,
+    max_retries=0,
     queue="ingestion",
     acks_late=True,
 )
@@ -143,6 +143,8 @@ def ingest_repository(
     """
     Main Celery task. Runs the full ingestion pipeline for one repo.
     Publishes progress events to Redis so the WebSocket can stream them.
+    Enforces an asyncio timeout directly so timeouts work reliably under
+    both threaded and prefork Celery pools without leaving zombie jobs.
     """
     r = redis.from_url(settings.redis_url, decode_responses=True)
     log = logger.bind(job_id=job_id, repo_url=repo_url)
@@ -156,23 +158,42 @@ def ingest_repository(
 
     try:
         result = _run_async(
-            _ingest_pipeline(
-                job_id=job_id,
-                repo_id=uuid.UUID(repo_id),
-                session_id=uuid.UUID(session_id),
-                repo_url=repo_url,
-                branch=branch,
-                user_github_token=user_github_token,
-                emit=emit,
+            asyncio.wait_for(
+                _ingest_pipeline(
+                    job_id=job_id,
+                    repo_id=uuid.UUID(repo_id),
+                    session_id=uuid.UUID(session_id),
+                    repo_url=repo_url,
+                    branch=branch,
+                    user_github_token=user_github_token,
+                    emit=emit,
+                ),
+                timeout=settings.ingestion_timeout_seconds,
             )
         )
         return result
+
+    except asyncio.TimeoutError:
+        msg = (
+            f"Repository analysis timed out after {settings.ingestion_timeout_seconds}s. "
+            "Very large repositories may exceed single-pass limits."
+        )
+        log.error("ingestion_timed_out", timeout=settings.ingestion_timeout_seconds)
+        emit({"type": "error", "message": msg})
+        _run_async(_mark_job_failed(job_id, uuid.UUID(repo_id), msg))
+        return {"success": False, "error": msg}
 
     except Exception as exc:
         log.exception("ingestion_failed")
         emit({"type": "error", "message": str(exc)})
         _run_async(_mark_job_failed(job_id, uuid.UUID(repo_id), str(exc)))
         raise
+
+    finally:
+        try:
+            r.close()
+        except Exception:
+            pass
 
 
 # ── Ingestion Pipeline ────────────────────────────────────────────────────
@@ -194,6 +215,7 @@ async def _ingest_pipeline(
 
         # ── Step 0: Fetch metadata + validate ────────────────────────────
         emit({"type": "step_start", "step": PROCESSING_STEPS[0], "step_index": 0})
+        await _update_job_progress(db, job_id, PROCESSING_STEPS[0], 0, 5)
 
         owner, name = parse_github_url(repo_url)
 
@@ -214,7 +236,7 @@ async def _ingest_pipeline(
                     f"{settings.max_repo_size_mb}MB limit."
                 )
 
-            # Incremental indexing: skip if commit SHA unchanged
+            # Incremental indexing: skip full re-index if commit SHA unchanged and graph_cache exists
             result = await db.execute(
                 select(Repository).where(Repository.id == repo_id)
             )
@@ -222,15 +244,38 @@ async def _ingest_pipeline(
 
             if (
                 repo.status == RepoStatus.READY
+                and repo.latest_commit_sha
                 and repo.latest_commit_sha == meta.latest_commit_sha
-                and repo.embedding_model == settings.openai_embedding_model
+                and repo.graph_cache is not None
             ):
+                now = datetime.now(timezone.utc)
+                await db.execute(
+                    update(AnalysisJob)
+                    .where(AnalysisJob.id == uuid.UUID(job_id))
+                    .values(
+                        status=JobStatus.COMPLETE,
+                        current_step=PROCESSING_STEPS[-1],
+                        current_step_index=len(PROCESSING_STEPS) - 1,
+                        progress_pct=100,
+                        completed_at=now,
+                    )
+                )
+                await db.commit()
                 emit({
                     "type": "complete",
                     "session_id": str(session_id),
                     "job_id": job_id,
                 })
                 return {"cached": True, "session_id": str(session_id)}
+
+            # Mark repository as actively indexing only once we commit to re-indexing
+            if repo.status != RepoStatus.INDEXING:
+                await db.execute(
+                    update(Repository)
+                    .where(Repository.id == repo_id)
+                    .values(status=RepoStatus.INDEXING)
+                )
+                await db.commit()
 
             # BUG-01 FIX: fetch the tree ONCE; build size_map here
             tree = await gh.get_file_tree(owner, name, effective_branch)
@@ -244,14 +289,17 @@ async def _ingest_pipeline(
             "step_index": 0,
             "meta": {
                 "files": len(file_paths_all),
+                "size_kb": meta.size_kb,
                 "size_mb": round(meta.size_kb / 1024, 1),
                 "stars": meta.stars,
                 "default_branch": effective_branch,
             },
         })
+        await _update_job_progress(db, job_id, PROCESSING_STEPS[0], 0, 20)
 
         # ── Step 1: Parse file tree ───────────────────────────────────────
         emit({"type": "step_start", "step": PROCESSING_STEPS[1], "step_index": 1})
+        await _update_job_progress(db, job_id, PROCESSING_STEPS[1], 1, 25)
 
         allowed_paths, skipped = filter_file_tree(tree)
 
@@ -273,6 +321,7 @@ async def _ingest_pipeline(
                 "languages": meta.languages,
             },
         })
+        await _update_job_progress(db, job_id, PROCESSING_STEPS[1], 1, 40)
 
         # ── Fetch all file contents (1 API call via single tarball archive) ───
         file_contents: dict[str, str] = {}
@@ -303,6 +352,7 @@ async def _ingest_pipeline(
 
         # ── Step 2: Build dependency graph ────────────────────────────────
         emit({"type": "step_start", "step": PROCESSING_STEPS[2], "step_index": 2})
+        await _update_job_progress(db, job_id, PROCESSING_STEPS[2], 2, 50)
 
         # BUG-08 FIX: GraphBuilder(files).build() — build() takes no args.
         builder = GraphBuilder(file_contents)
@@ -322,6 +372,7 @@ async def _ingest_pipeline(
                 "edges": graph_data.meta.total_edges,
             },
         })
+        await _update_job_progress(db, job_id, PROCESSING_STEPS[2], 2, 65)
 
         # ── Step 3: Generating architecture map (serialise graph) ─────────
         emit({"type": "step_start", "step": PROCESSING_STEPS[3], "step_index": 3})
@@ -329,9 +380,11 @@ async def _ingest_pipeline(
         graph_cache = graph_data.model_dump()
 
         emit({"type": "step_done", "step": PROCESSING_STEPS[3], "step_index": 3, "meta": {}})
+        await _update_job_progress(db, job_id, PROCESSING_STEPS[3], 3, 75)
 
         # ── Step 4: Chunk + embed + store in pgvector ─────────────────────
         emit({"type": "step_start", "step": PROCESSING_STEPS[4], "step_index": 4})
+        await _update_job_progress(db, job_id, PROCESSING_STEPS[4], 4, 80)
 
         vector_store = VectorStore(db, repo_id)
 
@@ -415,6 +468,30 @@ async def _ingest_pipeline(
 
 # ── Helper DB Updates ─────────────────────────────────────────────────────
 
+async def _update_job_progress(
+    db: AsyncSession,
+    job_id: str,
+    step: str,
+    step_index: int,
+    progress_pct: int,
+) -> None:
+    """Persist live step progress on AnalysisJob so HTTP status pollers stay synced."""
+    try:
+        await db.execute(
+            update(AnalysisJob)
+            .where(AnalysisJob.id == uuid.UUID(job_id))
+            .values(
+                status=JobStatus.RUNNING,
+                current_step=step,
+                current_step_index=step_index,
+                progress_pct=progress_pct,
+            )
+        )
+        await db.commit()
+    except Exception as exc:
+        logger.debug("job_progress_db_update_skipped", job_id=job_id, error=str(exc))
+
+
 async def _mark_job_running(job_id: str) -> None:
     """Mark the job as RUNNING when the worker picks it up."""
     async with _WorkerSessionLocal() as db:
@@ -430,7 +507,7 @@ async def _mark_job_running(job_id: str) -> None:
 
 
 async def _mark_job_failed(job_id: str, repo_id: uuid.UUID, error: str) -> None:
-    """Mark both the job and repo as failed in the DB."""
+    """Mark the job as failed in the DB; preserve READY status if repo already has a valid graph cache."""
     async with _WorkerSessionLocal() as db:
         now = datetime.now(timezone.utc)
         await db.execute(
@@ -444,8 +521,13 @@ async def _mark_job_failed(job_id: str, repo_id: uuid.UUID, error: str) -> None:
         )
         await db.execute(
             update(Repository)
-            .where(Repository.id == repo_id)
+            .where(Repository.id == repo_id, Repository.graph_cache.is_(None))
             .values(status=RepoStatus.FAILED)
+        )
+        await db.execute(
+            update(Repository)
+            .where(Repository.id == repo_id, Repository.graph_cache.is_not(None))
+            .values(status=RepoStatus.READY)
         )
         await db.commit()
 

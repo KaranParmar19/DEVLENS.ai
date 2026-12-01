@@ -23,6 +23,8 @@ interface TelemetryModalProps {
     sizeKb: number;
   } | null;
   jobId?: string | null;
+  isQueued?: boolean;
+  statusMessage?: string | null;
   error?: string | null;
   onRetry?: () => void;
   onCancel: () => void;
@@ -82,6 +84,8 @@ export function TelemetryModal({
   progressPct,
   repoMeta,
   jobId,
+  isQueued = false,
+  statusMessage = null,
   error,
   onRetry,
   onCancel,
@@ -135,151 +139,138 @@ export function TelemetryModal({
 
   const currentPhase = PHASES[activePhaseIdx] ?? PHASES[0];
 
-  // Derived metrics
-  const totalFiles = repoMeta?.files || 184;
+  // Derived metrics (strictly grounded in real repoMeta, never fabricated)
+  const hasRealFileCount = Boolean(repoMeta && repoMeta.files > 0);
+  const totalFiles = repoMeta?.files ?? 0;
   const processedFiles = useMemo(() => {
+    if (!hasRealFileCount) return 0;
     if (progressPct >= 100) return totalFiles;
-    return Math.min(totalFiles, Math.max(12, Math.floor((progressPct / 100) * totalFiles)));
-  }, [progressPct, totalFiles]);
+    return Math.min(totalFiles, Math.floor((progressPct / 100) * totalFiles));
+  }, [hasRealFileCount, progressPct, totalFiles]);
 
   const sizeFormatted = useMemo(() => {
-    if (repoMeta?.sizeKb) {
+    if (repoMeta && repoMeta.sizeKb > 0) {
       if (repoMeta.sizeKb > 1024) {
         return (repoMeta.sizeKb / 1024).toFixed(1) + " MB";
       }
       return repoMeta.sizeKb.toLocaleString() + " KB";
     }
-    return "18.4 MB";
-  }, [repoMeta]);
+    return isQueued ? "Queued" : "Scanning...";
+  }, [repoMeta, isQueued]);
 
   const topLanguages = useMemo(() => {
-    if (!repoMeta?.languages) return ["TypeScript", "JavaScript", "CSS"];
+    if (!repoMeta?.languages) return [];
     const langs = Object.keys(repoMeta.languages);
-    return langs.length > 0 ? langs.slice(0, 4) : ["TypeScript"];
+    return langs.slice(0, 4);
   }, [repoMeta]);
 
   const complexityRating = useMemo(() => {
+    if (!hasRealFileCount) return isQueued ? "QUEUED" : "SCANNING";
     if (totalFiles > 800) return "HIGH";
     if (totalFiles > 200) return "MODERATE";
     return "BALANCED";
-  }, [totalFiles]);
+  }, [hasRealFileCount, isQueued, totalFiles]);
 
   const workerNodeId = useMemo(() => {
     if (jobId) {
       const cleanId = jobId.replace(/^job_devlens_scan_/i, "").replace(/^job_/i, "");
       return `AST-WKR-${cleanId.slice(0, 4).toUpperCase()}`;
     }
-    return "AST-WKR-08";
+    return "AST-WKR-PENDING";
   }, [jobId]);
 
-  // Streaming system logs
+  // Real-time event log derived strictly from actual backend state transitions
   const logContainerRef = useRef<HTMLDivElement>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const seenKeysRef = useRef<Set<string>>(new Set());
 
-  useEffect(() => {
+  const appendLogOnce = (key: string, entry: Omit<LogEntry, "id" | "time">) => {
+    if (seenKeysRef.current.has(key)) return;
+    seenKeysRef.current.add(key);
+    const now = new Date();
     const pad = (n: number) => n.toString().padStart(2, "0");
-    const getTimestamp = (offsetSec = 0) => {
-      const d = new Date(Date.now() - offsetSec * 1000);
-      return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-    };
+    const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    setLogs((prev) => [
+      ...prev.slice(-24),
+      {
+        id: `${key}-${Date.now()}`,
+        time: timeStr,
+        ...entry,
+      },
+    ]);
+  };
 
-    const initialLogs: LogEntry[] = [
-      {
-        id: "l-1",
-        time: getTimestamp(12),
-        tag: "INDEX",
-        text: `Successfully indexed ${totalFiles.toLocaleString()} source files across ephemeral worktree.`,
-      },
-      {
-        id: "l-2",
-        time: getTimestamp(9),
-        tag: "AST",
-        text: "Generating Tree-sitter syntax trees for module",
-        codeBadge: "/src/core/parser",
-      },
-      {
-        id: "l-3",
-        time: getTimestamp(6),
-        tag: "BIND",
-        text: `Resolved cross-file symbol bindings across ${topLanguages.join(", ")}.`,
-      },
-      {
-        id: "l-4",
-        time: getTimestamp(3),
-        tag: "INFO",
-        text: "INFO: Initializing semantic mapping of class hierarchies & module imports.",
-        isInfo: true,
-      },
-      {
-        id: "l-5",
-        time: getTimestamp(1),
-        tag: "TYPES",
-        text: "Extracting exported interface contracts from",
-        codeBadge: `@${owner}/types`,
-      },
-    ];
-
-    setLogs(initialLogs);
-  }, [owner, totalFiles, topLanguages]);
-
-  // Periodic streaming logs
   useEffect(() => {
-    if (error || progressPct >= 100) return;
+    seenKeysRef.current = new Set();
+    setLogs([]);
+    appendLogOnce(`init-${cleanRepo}`, {
+      tag: "INIT",
+      text: `Submitting repository analysis request for`,
+      codeBadge: `${owner}/${repoName}`,
+    });
+  }, [cleanRepo, owner, repoName]);
 
-    const dynamicStreamTemplates = [
-      {
-        tag: "GRAPH",
-        text: "Analyzing deep dependency chains for",
-        codeBadge: "/utils/graph-traversal.ts",
-      },
-      {
-        tag: "CACHE",
-        text: "Context window optimization: OK — chunking AST symbol tokens.",
-      },
-      {
-        tag: "METRIC",
-        text: "Evaluating cyclomatic complexity & fan-in across export tree.",
-      },
-      {
-        tag: "INDEX",
-        text: "Building cross-reference index for sub-modules in",
-        codeBadge: "/src/engine",
-      },
-      {
-        tag: "INFO",
-        text: "INFO: AST syntax verification completed without fatal anomalies.",
+  useEffect(() => {
+    if (jobId) {
+      appendLogOnce(`job-${jobId}`, {
+        tag: "JOB",
+        text: "Connected to live job stream",
+        codeBadge: jobId.slice(0, 8),
+      });
+    }
+  }, [jobId]);
+
+  useEffect(() => {
+    if (isQueued) {
+      appendLogOnce("queued", {
+        tag: "QUEUE",
+        text: statusMessage || "Waiting for an available background worker slot...",
         isInfo: true,
-      },
-      {
-        tag: "DOCS",
-        text: "Synthesizing interactive architecture graph nodes & line citations.",
-      },
-    ];
+      });
+    }
+  }, [isQueued, statusMessage]);
 
-    let logCounter = 0;
-    const interval = setInterval(() => {
-      const template = dynamicStreamTemplates[logCounter % dynamicStreamTemplates.length];
-      logCounter++;
+  useEffect(() => {
+    steps.forEach((step, idx) => {
+      if (step.status === "active") {
+        appendLogOnce(`step-active-${idx}`, {
+          tag: `STEP ${idx + 1}`,
+          text: `${step.label}...`,
+        });
+      } else if (step.status === "done") {
+        appendLogOnce(`step-done-${idx}`, {
+          tag: "DONE",
+          text: `Completed: ${step.label}`,
+          isInfo: true,
+        });
+      }
+    });
+  }, [steps]);
 
-      const now = new Date();
-      const pad = (n: number) => n.toString().padStart(2, "0");
-      const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  useEffect(() => {
+    if (repoMeta && repoMeta.files > 0) {
+      appendLogOnce(`meta-files-${repoMeta.files}`, {
+        tag: "META",
+        text: `Discovered ${repoMeta.files.toLocaleString()} files (${sizeFormatted}).`,
+      });
+    }
+    if (topLanguages.length > 0) {
+      appendLogOnce(`meta-langs-${topLanguages.join(",")}`, {
+        tag: "LANG",
+        text: `Detected languages: ${topLanguages.join(", ")}.`,
+      });
+    }
+  }, [repoMeta, sizeFormatted, topLanguages]);
 
-      setLogs((prev) => [
-        ...prev.slice(-20),
-        {
-          id: `dyn-${Date.now()}-${logCounter}`,
-          time: timeStr,
-          tag: template.tag,
-          text: template.text,
-          codeBadge: template.codeBadge,
-          isInfo: template.isInfo,
-        },
-      ]);
-    }, 2400);
-
-    return () => clearInterval(interval);
-  }, [error, progressPct]);
+  useEffect(() => {
+    if (error) {
+      appendLogOnce(`err-${error}`, {
+        tag: "ERROR",
+        text: error,
+        isInfo: true,
+      });
+    }
+  }, [error]);
 
   // Auto-scroll log container to bottom on new entry
   useEffect(() => {
@@ -646,7 +637,7 @@ export function TelemetryModal({
                     color: "var(--mf-ink, #0a0a0a)",
                   }}
                 >
-                  {currentPhase.actionLabel}
+                  {isQueued ? "Queued for Worker" : statusMessage || currentPhase.actionLabel}
                 </span>
               </div>
             </div>
@@ -995,7 +986,11 @@ export function TelemetryModal({
                         fontVariantNumeric: "tabular-nums",
                       }}
                     >
-                      {processedFiles.toLocaleString()} / {totalFiles.toLocaleString()}
+                      {hasRealFileCount
+                        ? `${processedFiles.toLocaleString()} / ${totalFiles.toLocaleString()}`
+                        : isQueued
+                          ? "Queued"
+                          : "Scanning..."}
                     </span>
                   </div>
                   <div
@@ -1012,7 +1007,7 @@ export function TelemetryModal({
                         backgroundColor: "#0a0a0a",
                         height: "100%",
                         borderRadius: 9999,
-                        width: `${Math.min(100, (processedFiles / totalFiles) * 100)}%`,
+                        width: `${hasRealFileCount ? Math.min(100, (processedFiles / totalFiles) * 100) : Math.min(100, progressPct)}%`,
                         transition: "width 0.3s ease",
                       }}
                     />

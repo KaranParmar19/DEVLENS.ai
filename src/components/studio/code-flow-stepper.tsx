@@ -343,7 +343,7 @@ export function CodeFlowStepper({
   graphData,
   onAskCopilot,
   onSelectFile,
-  theme = "dark",
+  theme = "light",
 }: CodeFlowStepperProps) {
   const isLight = theme === "light";
   const flows = useMemo(() => buildRealFlows(graphData), [graphData]);

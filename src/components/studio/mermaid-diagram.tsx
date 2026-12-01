@@ -14,7 +14,7 @@ interface MermaidDiagramCardProps {
 export function MermaidDiagramCard({
   chart,
   title = "System Architecture",
-  theme = "dark",
+  theme = "light",
   compact = false,
 }: MermaidDiagramCardProps) {
   const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
