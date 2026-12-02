@@ -7,6 +7,41 @@ type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
 };
 
+type ScheduledController = {
+  cron: string;
+  scheduledTime: number;
+};
+
+type ExecutionContextLike = {
+  waitUntil?: (promise: Promise<unknown>) => void;
+};
+
+type WorkerEnv = {
+  BACKEND_HEALTH_URL?: string;
+};
+
+const DEFAULT_API_BASE = (
+  import.meta.env.VITE_API_URL || "https://devlens-api-f0jm.onrender.com"
+).replace(/\/+$/, "");
+
+async function pingBackendHealth(env?: WorkerEnv): Promise<void> {
+  const healthUrl = env?.BACKEND_HEALTH_URL || `${DEFAULT_API_BASE}/api/v1/health`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 55_000);
+  try {
+    const res = await fetch(healthUrl, {
+      method: "GET",
+      headers: { "User-Agent": "DevLens-KeepAlive-Cron/1.0" },
+      signal: controller.signal,
+    });
+    console.log(`[cron] keep-alive ${healthUrl} -> ${res.status}`);
+  } catch (err) {
+    console.error(`[cron] keep-alive failed for ${healthUrl}:`, err);
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 let serverEntryPromise: Promise<ServerEntry> | undefined;
 
 async function getServerEntry(): Promise<ServerEntry> {
@@ -96,6 +131,15 @@ export default {
       }
       console.error(error);
       return brandedErrorResponse();
+    }
+  },
+
+  async scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContextLike) {
+    const task = pingBackendHealth(env);
+    if (ctx?.waitUntil) {
+      ctx.waitUntil(task);
+    } else {
+      await task;
     }
   },
 };
