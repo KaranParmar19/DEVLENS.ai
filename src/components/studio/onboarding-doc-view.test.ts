@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { resolveDiagramFilePath } from "./mermaid-diagram";
 import {
   extractHeadings,
   extractHeroSplit,
@@ -141,5 +142,24 @@ Clients manage OAuth2 refresh and caching in [[src/client.py]].
     expect(stripRawHtmlTags("Renders `<div>` via `React.FC<Props>` cleanly.")).toBe(
       "Renders `<div>` via `React.FC<Props>` cleanly.",
     );
+  });
+
+  it("resolves clickable GitDiagram node labels to verified repository file paths", () => {
+    const known = [
+      "client/src/App.jsx",
+      "client/src/context/AuthContext.jsx",
+      "client/src/pages/Room.jsx",
+      "server/routes/auth.js",
+      "server/models/User.js",
+    ];
+    expect(resolveDiagramFilePath("App Router [App.jsx]", known)).toBe("client/src/App.jsx");
+    expect(resolveDiagramFilePath("Auth Context [AuthContext.jsx]", known)).toBe(
+      "client/src/context/AuthContext.jsx",
+    );
+    expect(resolveDiagramFilePath("Auth Routes [routes/auth.js]", known)).toBe(
+      "server/routes/auth.js",
+    );
+    expect(resolveDiagramFilePath("User / Client", known)).toBeNull();
+    expect(resolveDiagramFilePath("MongoDB Atlas", known)).toBeNull();
   });
 });

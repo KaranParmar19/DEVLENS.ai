@@ -141,3 +141,40 @@ def test_clean_antislop_sanitization():
     assert "analyze" in cleaned_buzz.lower()
     assert "reliable" in cleaned_buzz.lower()
     assert "integrated" in cleaned_buzz.lower()
+
+
+def test_build_architecture_mermaid_gitdiagram_style():
+    """Architecture diagram generator emits GitDiagram-style flowchart TD with actors, roles, verbs, and classDefs."""
+    from app.core.facts_extractor import build_architecture_mermaid
+
+    facts = {
+        "repo_full_name": "KaranParmar19/Voxa",
+        "total_modules": 6,
+        "manifest": {"dependencies": ["react", "mongoose", "socket.io", "express"]},
+        "entry_points": [{"path": "client/src/App.jsx", "reason": "Frontend root"}],
+        "high_risk_files": [{"path": "client/src/context/AuthContext.jsx", "dependents_count": 3}],
+        "folder_breakdown": [
+            {"path": "client/src", "file_count": 4},
+            {"path": "server", "file_count": 2},
+        ],
+    }
+    graph_cache = {
+        "edges": [
+            ["client/src/App.jsx", "client/src/pages/Dashboard.jsx"],
+            ["client/src/App.jsx", "client/src/pages/Room.jsx"],
+            ["client/src/pages/Dashboard.jsx", "client/src/context/AuthContext.jsx"],
+            ["client/src/pages/Room.jsx", "client/src/components/WhiteboardCanvas.jsx"],
+            ["server/index.js", "server/models/Room.js"],
+        ]
+    }
+    mermaid = build_architecture_mermaid(facts, graph_cache)
+    assert mermaid.startswith("flowchart TD")
+    assert 'USER(("User / Client"))' in mermaid
+    assert 'DB_MONGO[("MongoDB")]' in mermaid
+    assert "App Router<br/>[App.jsx]" in mermaid
+    assert "Auth Context<br/>[AuthContext.jsx]" in mermaid
+    assert '-->|"routes to"|' in mermaid
+    assert '-->|"renders"|' in mermaid
+    assert "classDef frontend" in mermaid
+    assert "classDef datastore" in mermaid
+    assert "subgraph SG_0" in mermaid

@@ -727,12 +727,18 @@ class DevLensAgent:
         return None
 
     def _sanitize_mermaid_diagram(self, raw: str | None, facts: dict[str, Any]) -> str:
-        """Validate model-generated Mermaid syntax or fall back to deterministic graph topology."""
+        """Validate model-generated Mermaid syntax or fall back to deterministic GitDiagram-style topology."""
         from app.core.facts_extractor import build_architecture_mermaid
 
         cleaned = self._clean_mermaid_block(raw)
-        if cleaned and len(cleaned.splitlines()) >= 3:
-            return cleaned
+        if cleaned:
+            lines = cleaned.splitlines()
+            # Ensure diagram has real edges and balanced subgraph/end blocks
+            has_edges = sum(1 for ln in lines if "-->" in ln or "-.->" in ln or "==>" in ln) >= 2
+            sg_opens = sum(1 for ln in lines if re.match(r"^\s*subgraph\b", ln))
+            sg_closes = sum(1 for ln in lines if re.match(r"^\s*end\s*$", ln))
+            if len(lines) >= 4 and has_edges and sg_opens == sg_closes:
+                return cleaned
         return build_architecture_mermaid(facts, self.graph_cache)
 
     def _render_schema_to_markdown(self, doc: Any, facts: dict[str, Any]) -> str:

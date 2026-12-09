@@ -2171,12 +2171,186 @@ def _short_disambiguated_label(path: str, duplicate_basenames: set[str]) -> str:
     return _sanitize_mermaid_label(base)
 
 
+def _humanize_component_role(file_path: str) -> str:
+    """Turn a source file path into a readable architectural component role."""
+    norm = file_path.replace("\\", "/")
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return "Module"
+
+    base = parts[-1]
+    stem = PurePosixPath(base).stem
+    parent = parts[-2] if len(parts) >= 2 else ""
+    stem_l = stem.lower()
+    parent_l = parent.lower()
+
+    # Handle generic entry/index filenames using their parent folder
+    if stem_l in {"index", "main", "app", "page", "route", "server", "__init__", "mod", "lib"}:
+        if stem_l == "app" and base.lower().endswith((".jsx", ".tsx", ".vue", ".svelte")):
+            return "App Router"
+        if stem_l == "main" and parent_l in {"app", "src", "backend", "server"}:
+            return "API Entry" if parent_l in {"app", "backend", "server"} else "App Entry"
+        if stem_l == "server":
+            return "HTTP Server"
+        if stem_l == "page" and parent:
+            clean_parent = re.sub(r"[\[\]()_-]+", " ", parent).strip().title()
+            return f"{clean_parent} Page" if clean_parent else "Page View"
+        if stem_l == "route" and parent:
+            clean_parent = re.sub(r"[\[\]()_-]+", " ", parent).strip().title()
+            return f"{clean_parent} Route" if clean_parent else "API Route"
+        if parent and parent_l not in {"src", "app", "lib"}:
+            clean_parent = re.sub(r"[_-]+", " ", parent).strip().title()
+            return f"{clean_parent} Entry" if stem_l in {"index", "main", "__init__"} else clean_parent
+        if len(parts) >= 3 and parts[-3].lower() not in {"src", "app"}:
+            return f"{re.sub(r'[_-]+', ' ', parts[-3]).strip().title()} Entry"
+        return "Application Entry"
+
+    # Handle React/custom hooks (useXxx -> Xxx Hook)
+    if stem.startswith("use") and len(stem) > 3 and stem[3].isupper():
+        hook_words = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", stem[3:]).strip()
+        return _sanitize_mermaid_label(f"{hook_words} Hook"[:32])
+
+    # Split camelCase / PascalCase / snake_case / kebab-case cleanly
+    words = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", stem)
+    words = re.sub(r"[_.-]+", " ", words).strip()
+    acronyms = {"api": "API", "ui": "UI", "db": "DB", "ws": "WS", "ast": "AST", "rag": "RAG", "llm": "LLM", "jwt": "JWT", "auth": "Auth", "apm": "APM", "cli": "CLI", "sdk": "SDK"}
+    formatted = " ".join(acronyms.get(w.lower(), w.capitalize()) for w in words.split())
+    if not formatted:
+        return _sanitize_mermaid_label(base)
+    return _sanitize_mermaid_label(formatted[:32])
+
+
+def _classify_architecture_layer(file_path: str) -> tuple[str, str, str]:
+    """
+    Classify a source file into (layer_key, layer_title, class_name) for
+    GitDiagram-style architectural subgraphs and color-coded node classes.
+    """
+    norm = file_path.replace("\\", "/").lower()
+    parts = [p for p in norm.split("/") if p]
+    base = parts[-1] if parts else norm
+    ext = PurePosixPath(base).suffix
+
+    is_frontend_ext = ext in {".jsx", ".tsx", ".vue", ".svelte"}
+    is_frontend_dir = any(seg in {"client", "frontend", "web", "dashboard", "ui", "pages", "views", "components", "hooks", "context", "contexts", "routes"} for seg in parts[:-1])
+    is_backend_dir = any(seg in {"backend", "server", "api", "collector", "worker", "workers", "tasks", "controllers", "routers", "middleware", "services", "models", "schemas", "db", "database", "rag", "agent", "core"} for seg in parts[:-1])
+
+    # Explicit backend signals take precedence when paths contain backend/server/collector/api
+    if is_backend_dir and not is_frontend_ext:
+        if any(seg in {"models", "schemas", "db", "database", "rag", "vector", "tasks", "worker", "workers", "agent", "core"} for seg in parts[:-1]) or any(
+            kw in base for kw in ("model", "schema", "db", "database", "store", "worker", "task", "agent", "graph", "embed", "chunk", "ingest", "seed", "queue")
+        ):
+            return ("core_data", "Core Logic and Data Layer", "core")
+        return ("backend_api", "Backend API and Services", "backend")
+
+    if is_frontend_ext or is_frontend_dir or (parts and parts[0] == "src" and ext in {".ts", ".tsx", ".js", ".jsx"}):
+        if any(kw in norm for kw in ("auth", "login", "signup", "app.", "router", "layout", "home", "landing", "dashboard", "nav", "toast", "provider", "context", "lib/", "api.")):
+            return ("frontend_shell", "Frontend Shell and Routing", "frontend")
+        return ("feature_ui", "Interactive Workspace UI", "feature")
+
+    if len(parts) >= 2:
+        top = parts[0]
+        label = re.sub(r"[_-]+", " ", top).strip().title()
+        return (f"dir_{top}", f"{label} Subsystem", "backend")
+
+    return ("core_root", "Core Application Modules", "core")
+
+
+def _infer_semantic_edge_verb(src: str, dst: str) -> str:
+    """Infer a concise, readable architectural verb for a directed import edge."""
+    s = src.replace("\\", "/").lower()
+    d = dst.replace("\\", "/").lower()
+    d_base = PurePosixPath(d).name
+    s_base = PurePosixPath(s).name
+    d_ext = PurePosixPath(d).suffix
+    d_parts = [p for p in d.split("/") if p]
+
+    if any(kw in d_base for kw in ("model", "schema", "database", "db.", "prisma", "mongoose", "vector_store", "influx")) or any(
+        seg in {"models", "schemas", "db", "database"} for seg in d_parts[:-1]
+    ):
+        return "persists to"
+    if any(kw in s_base for kw in ("app.", "router", "layout", "server", "index", "main")) or "routes/" in s:
+        if any(kw in d_base for kw in ("page", "home", "dashboard", "room", "login", "signup", "view")) or any(
+            seg in {"pages", "views", "routes", "routers"} for seg in d_parts[:-1]
+        ):
+            return "routes to"
+    if any(kw in d_base for kw in ("context", "provider", "store", "state", "hook", "auth")) or any(
+        seg in {"context", "contexts", "hooks", "stores", "state"} for seg in d_parts[:-1]
+    ):
+        return "uses"
+    if any(kw in d_base for kw in ("api.", "client", "socket", "ws.", "fetch", "service", "routes", "router")) or any(
+        seg in {"api", "services", "routers", "controllers"} for seg in d_parts[:-1]
+    ):
+        if any(kw in s_base for kw in ("app.", "router", "main", "index", "server")):
+            return "routes to"
+        return "calls"
+    if (
+        any(kw in d_base for kw in ("component", "modal", "drawer", "panel", "canvas", "table", "chart", "card", "editor", "chat", "board", "bar", "hero", "toast", "logo", "tour"))
+        or any(seg in {"components", "widgets"} for seg in d_parts[:-1])
+        or d_ext in {".jsx", ".tsx", ".vue", ".svelte"}
+    ):
+        return "renders"
+    if any(kw in d_base for kw in ("worker", "task", "agent", "engine", "builder", "extractor", "parser", "processor")):
+        return "delegates to"
+    if any(kw in s_base for kw in ("index", "main", "server", "app")):
+        return "initializes"
+    if any(kw in d_base for kw in ("util", "helper", "config", "constant", "types")):
+        return "uses"
+    return "uses"
+
+
+def _detect_external_services(facts: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Detect real external databases, caches, and AI APIs from verified manifest dependencies."""
+    deps = [
+        str(d).lower()
+        for d in (facts.get("manifest", {}).get("dependencies") or [])
+        if str(d).strip()
+    ]
+    joined = " ".join(deps)
+    services: list[tuple[str, str, str]] = []
+
+    def _add(nid: str, label: str, cls: str) -> None:
+        if not any(s[0] == nid for s in services) and len(services) < 3:
+            services.append((nid, label, cls))
+
+    if any(k in joined for k in ("mongoose", "mongodb")):
+        _add("DB_MONGO", "MongoDB", "datastore")
+    if any(k in joined for k in ("postgres", "psycopg", "asyncpg", "pgvector", "sqlalchemy", "prisma", "drizzle", "supabase")):
+        _add("DB_PG", "PostgreSQL", "datastore")
+    if "influxdb" in joined:
+        _add("DB_INFLUX", "InfluxDB", "datastore")
+    if any(k in joined for k in ("redis", "ioredis", "bullmq", "celery")):
+        _add("CACHE_REDIS", "Redis", "datastore")
+    if any(k in joined for k in ("openai", "langchain", "anthropic", "genai", "gemini")):
+        _add("EXT_LLM", "LLM API", "external")
+
+    return services
+
+
+def _append_gitdiagram_styles(lines: list[str], class_members: dict[str, list[str]], subgraph_ids: list[str]) -> None:
+    """Append crisp GitDiagram-style classDef definitions and neutral subgraph backgrounds."""
+    lines.append("")
+    lines.append("    classDef actor fill:#e0e7ff,stroke:#4f46e5,color:#1e1b4b,stroke-width:1.5px")
+    lines.append("    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#1e3a8a,stroke-width:1.5px")
+    lines.append("    classDef feature fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:1.5px")
+    lines.append("    classDef backend fill:#d1fae5,stroke:#059669,color:#064e3b,stroke-width:1.5px")
+    lines.append("    classDef core fill:#ede9fe,stroke:#7c3aed,color:#4c1d95,stroke-width:1.5px")
+    lines.append("    classDef datastore fill:#fef9c3,stroke:#ca8a04,color:#713f12,stroke-width:1.5px")
+    lines.append("    classDef external fill:#f1f5f9,stroke:#475569,color:#0f172a,stroke-width:1.5px")
+
+    for cls_name, ids in class_members.items():
+        if ids:
+            lines.append(f"    class {','.join(ids)} {cls_name}")
+
+    for sg_id in subgraph_ids:
+        lines.append(f"    style {sg_id} fill:#f8fafc,stroke:#cbd5e1,stroke-width:1px,color:#334155")
+
+
 def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any] | None = None) -> str:
     """
-    Build a connected, multi-layer Mermaid graph TD architecture diagram from
-    verified repository import edges, entry points, high-risk shared hubs, and
-    top-level subsystems. Excludes dotfiles/config noise so the diagram shows
-    real runtime architecture rather than disconnected boxes.
+    Build a GitDiagram-style, multi-layer Mermaid flowchart TD architecture diagram
+    from verified repository import edges, entry points, high-risk hubs, and manifest
+    dependencies. Includes top-level user actor, real data stores, semantic role +
+    [filename] node labels, labeled action edges, and color-coded classDef layers.
     """
     all_edges = [
         (src, dst)
@@ -2196,10 +2370,21 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
         fb for fb in facts.get("folder_breakdown", [])
         if str(fb.get("path", "")).strip().rstrip("/") not in ("", ".", "root")
     ]
+    external_services = _detect_external_services(facts)
 
-    lines = ["graph TD"]
+    lines = ["flowchart TD"]
+    class_members: dict[str, list[str]] = {
+        "actor": [],
+        "frontend": [],
+        "feature": [],
+        "backend": [],
+        "core": [],
+        "datastore": [],
+        "external": [],
+    }
+    subgraph_ids: list[str] = []
 
-    # Primary path: build a connected module/subsystem graph directly from verified import edges
+    # Primary path: build a rich, connected layered graph directly from verified import edges
     if all_edges:
         in_deg: dict[str, int] = {}
         out_deg: dict[str, int] = {}
@@ -2213,51 +2398,65 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
 
         selected: list[str] = []
         selected_set: set[str] = set()
+        max_nodes = 15
 
         def _add_node(p: str) -> None:
-            if p not in selected_set and len(selected) < 10:
+            if p not in selected_set and len(selected) < max_nodes:
                 selected_set.add(p)
                 selected.append(p)
 
-        # Seed with verified connected entry points and top shared hubs
+        # Seed with verified entry points and high-connectivity hubs
         for ep in entry_points:
             p = str(ep["path"])
             if out_deg.get(p, 0) > 0 or in_deg.get(p, 0) > 0:
                 _add_node(p)
-                if len(selected) >= 3:
+                if len(selected) >= 4:
                     break
 
         for hr in high_risk:
             p = str(hr["path"])
             if in_deg.get(p, 0) > 0 or out_deg.get(p, 0) > 0:
                 _add_node(p)
-                if len(selected) >= 6:
+                if len(selected) >= 8:
                     break
 
-        # Pull direct targets/callers of seeded nodes so every seeded node has visible edges
+        # Expand 1 hop out from seeded nodes (and 2 hops for backend/data chains) to show full vertical slices
         for seed in list(selected):
-            for tgt in sorted(outgoing.get(seed, []), key=lambda x: -(in_deg.get(x, 0) + out_deg.get(x, 0)))[:2]:
+            for tgt in sorted(outgoing.get(seed, []), key=lambda x: -(in_deg.get(x, 0) + out_deg.get(x, 0)))[:3]:
                 _add_node(tgt)
             for caller in sorted(incoming.get(seed, []), key=lambda x: -out_deg.get(x, 0))[:1]:
                 _add_node(caller)
 
-        # Fill remaining slots from highest-connectivity edges if needed
-        if len(selected) < 6:
+        # Ensure every represented architectural layer gets visible nodes (prevents frontend-only crowding in fullstack repos)
+        represented_layers = {_classify_architecture_layer(p)[0] for p in selected}
+        if len(selected) < max_nodes:
             ranked_edges = sorted(
                 all_edges,
                 key=lambda e: -(in_deg.get(e[1], 0) + out_deg.get(e[0], 0)),
             )
+            # First pass: pull in edges from underrepresented layers (e.g. backend_api, core_data)
             for src, dst in ranked_edges:
-                _add_node(src)
-                _add_node(dst)
-                if len(selected) >= 10:
+                src_layer = _classify_architecture_layer(src)[0]
+                dst_layer = _classify_architecture_layer(dst)[0]
+                if src_layer not in represented_layers or dst_layer not in represented_layers:
+                    _add_node(src)
+                    _add_node(dst)
+                    represented_layers.add(src_layer)
+                    represented_layers.add(dst_layer)
+                if len(selected) >= max_nodes:
                     break
+            # Second pass: fill remaining slots with highest-connectivity edges
+            if len(selected) < max_nodes:
+                for src, dst in ranked_edges:
+                    _add_node(src)
+                    _add_node(dst)
+                    if len(selected) >= max_nodes:
+                        break
 
-        # Keep only edges connecting selected nodes; drop isolated selected nodes
         active_edges = [
             (src, dst) for src, dst in all_edges
             if src in selected_set and dst in selected_set
-        ][:14]
+        ][:24]
 
         if active_edges:
             connected_nodes: list[str] = []
@@ -2276,80 +2475,151 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
                 basename_counts[b] = basename_counts.get(b, 0) + 1
             dup_names = {b for b, c in basename_counts.items() if c > 1}
 
-            ep_paths = {str(ep["path"]) for ep in entry_points}
-            hr_map = {str(hr["path"]): hr for hr in high_risk}
+            # Top-level actor + detected external datastores
+            lines.append('    USER(("User / Client"))')
+            class_members["actor"].append("USER")
+
+            for svc_id, svc_label, svc_cls in external_services:
+                if svc_cls == "datastore":
+                    lines.append(f'    {svc_id}[("{svc_label}")]')
+                else:
+                    lines.append(f'    {svc_id}["{svc_label}"]')
+                class_members[svc_cls].append(svc_id)
 
             node_ids: dict[str, str] = {}
             node_labels: dict[str, str] = {}
-            ep_cursor = 0
-            core_cursor = 0
-            mod_cursor = 0
+            node_layer: dict[str, tuple[str, str, str]] = {}
 
+            for idx, p in enumerate(connected_nodes):
+                nid = f"N{idx}"
+                short_file = _short_disambiguated_label(p, dup_names)
+                role = _humanize_component_role(p)
+                layer_info = _classify_architecture_layer(p)
+                node_ids[p] = nid
+                node_labels[p] = f"{role}<br/>[{short_file}]"
+                node_layer[p] = layer_info
+                class_members[layer_info[2]].append(nid)
+
+            # Group into architectural subgraphs ordered top-to-bottom
+            layer_order = ["frontend_shell", "feature_ui", "backend_api", "core_data", "core_root"]
+            grouped: dict[str, tuple[str, list[str]]] = {}
             for p in connected_nodes:
-                short = _short_disambiguated_label(p, dup_names)
-                if p in ep_paths:
-                    node_ids[p] = f"EP_{ep_cursor}"
-                    node_labels[p] = f"Entry: {short}"
-                    ep_cursor += 1
-                elif p in hr_map:
-                    node_ids[p] = f"CORE_{core_cursor}"
-                    deps_cnt = hr_map[p].get("dependents_count", 0)
-                    node_labels[p] = f"Core: {short} ({deps_cnt} deps)"
-                    core_cursor += 1
-                else:
-                    node_ids[p] = f"MOD_{mod_cursor}"
-                    node_labels[p] = short
-                    mod_cursor += 1
+                l_key, l_title, _ = node_layer[p]
+                if l_key not in grouped:
+                    grouped[l_key] = (l_title, [])
+                grouped[l_key][1].append(p)
 
-            # Group into clean subgraphs by top-level directory when multiple subsystems exist
-            groups: dict[str, list[str]] = {}
-            for p in connected_nodes:
-                parts = p.replace("\\", "/").split("/")
-                group_key = parts[0] if len(parts) > 1 else "root"
-                groups.setdefault(group_key, []).append(p)
+            ordered_keys = [k for k in layer_order if k in grouped] + [
+                k for k in grouped if k not in layer_order
+            ]
 
-            if len(groups) >= 2:
-                for g_idx, (group_name, paths_in_group) in enumerate(groups.items()):
-                    safe_group = _sanitize_mermaid_label(f"{group_name}/" if group_name != "root" else "Root Modules")
-                    lines.append(f'    subgraph SG_{g_idx}["{safe_group}"]')
-                    for p in paths_in_group:
-                        lines.append(f'        {node_ids[p]}["{node_labels[p]}"]')
-                    lines.append("    end")
+            for g_idx, g_key in enumerate(ordered_keys):
+                g_title, g_paths = grouped[g_key]
+                sg_id = f"SG_{g_idx}"
+                subgraph_ids.append(sg_id)
+                safe_title = _sanitize_mermaid_label(g_title)
+                lines.append(f'    subgraph {sg_id}["{safe_title}"]')
+                for p in g_paths:
+                    lines.append(f'        {node_ids[p]}["{node_labels[p]}"]')
+                lines.append("    end")
+
+            # Connect User -> primary entry root (prefer frontend shell; only attach backend directly when there is no frontend)
+            ep_path_set = {str(ep["path"]) for ep in entry_points}
+            frontend_nodes = [p for p in connected_nodes if node_layer[p][2] in ("frontend", "feature")]
+            backend_nodes = [p for p in connected_nodes if node_layer[p][0] == "backend_api"]
+            core_nodes = [p for p in connected_nodes if node_layer[p][0] == "core_data"]
+
+            root_candidates = [
+                p for p in connected_nodes
+                if p in ep_path_set or in_deg.get(p, 0) == 0
+            ]
+            root_candidates.sort(
+                key=lambda p: (
+                    0 if node_layer[p][0] == "frontend_shell" else (1 if node_layer[p][0] == "backend_api" else 2),
+                    -out_deg.get(p, 0),
+                )
+            )
+            if frontend_nodes:
+                fe_roots = [p for p in root_candidates if node_layer[p][2] in ("frontend", "feature")] or frontend_nodes[:1]
+                lines.append(f'    USER -.->|"opens"| {node_ids[fe_roots[0]]}')
             else:
-                for p in connected_nodes:
-                    lines.append(f'    {node_ids[p]}["{node_labels[p]}"]')
+                for rp in (root_candidates or connected_nodes[:1])[:2]:
+                    lines.append(f'    USER -.->|"calls"| {node_ids[rp]}')
 
+            # Verified AST import edges with semantic verbs
+            has_fe_to_be_edge = False
             for src, dst in active_edges:
-                lines.append(f'    {node_ids[src]} -->|"imports"| {node_ids[dst]}')
+                verb = _infer_semantic_edge_verb(src, dst)
+                lines.append(f'    {node_ids[src]} -->|"{verb}"| {node_ids[dst]}')
+                if node_layer[src][2] in ("frontend", "feature") and node_layer[dst][2] in ("backend", "core"):
+                    has_fe_to_be_edge = True
 
+            # Bridge frontend -> backend vertically across the HTTP/WS boundary when both exist without a static import
+            if frontend_nodes and backend_nodes and not has_fe_to_be_edge:
+                fe_bridge_candidates = sorted(
+                    frontend_nodes,
+                    key=lambda p: (
+                        0 if any(k in p.lower() for k in ("api.", "client", "socket", "authcontext", "context", "dashboard")) else 1,
+                        0 if node_layer[p][0] == "frontend_shell" else 1,
+                        in_deg.get(p, 0),
+                    ),
+                )
+                be_entry_candidates = sorted(
+                    backend_nodes,
+                    key=lambda p: (
+                        0 if p in ep_path_set or in_deg.get(p, 0) == 0 else 1,
+                        -out_deg.get(p, 0),
+                    ),
+                )
+                lines.append(
+                    f'    {node_ids[fe_bridge_candidates[0]]} -.->|"HTTP / WS"| {node_ids[be_entry_candidates[0]]}'
+                )
+
+            # Connect core/backend nodes to verified external datastores/APIs
+            if external_services:
+                data_nodes = sorted(
+                    core_nodes + backend_nodes,
+                    key=lambda p: (
+                        0 if node_layer[p][0] == "core_data" else 1,
+                        0 if any(k in p.lower() for k in ("store", "db", "model", "schema", "agent", "task")) else 1,
+                    ),
+                ) or [p for p in connected_nodes if node_layer[p][2] in ("core", "backend")] or connected_nodes[-1:]
+                for s_idx, (svc_id, _, svc_cls) in enumerate(external_services):
+                    target_node = data_nodes[min(s_idx, len(data_nodes) - 1)]
+                    verb = "persists to" if svc_cls == "datastore" else "queries"
+                    lines.append(f'    {node_ids[target_node]} -.->|"{verb}"| {svc_id}')
+
+            _append_gitdiagram_styles(lines, class_members, subgraph_ids)
             return "\n".join(lines)
 
-    # Secondary path (when graph_cache is unavailable or has no direct edges):
-    # Connect entry points -> high-risk hubs -> subsystems cleanly with zero orphan nodes.
-    node_ids: dict[str, str] = {}
+    # Secondary path (when graph_cache has no direct edges):
+    # Still render a clean GitDiagram-style layered flowchart TD with actor, roles, and classDefs.
+    lines.append('    USER(("User / Client"))')
+    class_members["actor"].append("USER")
 
-    def _node_id(key: str, prefix: str, idx: int) -> str:
-        if key not in node_ids:
-            node_ids[key] = f"{prefix}_{idx}"
-        return node_ids[key]
-
+    node_ids_fallback: dict[str, str] = {}
     ep_ids: list[str] = []
     for idx, ep in enumerate(entry_points[:3]):
         p = str(ep["path"])
-        nid = _node_id(p, "EP", idx)
+        nid = f"EP_{idx}"
+        node_ids_fallback[p] = nid
         short_name = _sanitize_mermaid_label(PurePosixPath(p).name or p)
-        lines.append(f'    {nid}["Entry: {short_name}"]')
+        role = _humanize_component_role(p)
+        lines.append(f'    {nid}["{role}<br/>[{short_name}]"]')
+        class_members["frontend"].append(nid)
         ep_ids.append(nid)
 
     core_ids: list[str] = []
     for idx, hr in enumerate(high_risk[:4]):
         p = str(hr["path"])
-        if p in node_ids:
+        if p in node_ids_fallback:
             continue
-        nid = _node_id(p, "CORE", idx)
+        nid = f"CORE_{idx}"
+        node_ids_fallback[p] = nid
         short_name = _sanitize_mermaid_label(PurePosixPath(p).name or p)
-        deps_cnt = hr.get("dependents_count", 0)
-        lines.append(f'    {nid}["Core: {short_name} ({deps_cnt} deps)"]')
+        role = _humanize_component_role(p)
+        lines.append(f'    {nid}["{role}<br/>[{short_name}]"]')
+        class_members["backend"].append(nid)
         core_ids.append(nid)
 
     folder_ids: list[str] = []
@@ -2358,41 +2628,65 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
         fid = f"DIR_{idx}"
         cnt = int(fb.get("file_count", 0) or 0)
         plural = "1 file" if cnt == 1 else f"{cnt} files"
-        label = _sanitize_mermaid_label(f"{fpath}/ ({plural})")
-        lines.append(f'    {fid}["{label}"]')
+        safe_fpath = _sanitize_mermaid_label(fpath)
+        lines.append(f'    {fid}["{safe_fpath}/<br/>{plural}"]')
+        class_members["core"].append(fid)
         folder_ids.append(fid)
 
+    for svc_id, svc_label, svc_cls in external_services:
+        if svc_cls == "datastore":
+            lines.append(f'    {svc_id}[("{svc_label}")]')
+        else:
+            lines.append(f'    {svc_id}["{svc_label}"]')
+        class_members[svc_cls].append(svc_id)
+
     seen_edges: set[tuple[str, str]] = set()
+    if ep_ids:
+        for ep_id in ep_ids[:2]:
+            lines.append(f'    USER -.->|"opens"| {ep_id}')
+    elif folder_ids:
+        lines.append(f'    USER -.->|"uses"| {folder_ids[0]}')
+
     if ep_ids and core_ids:
         for ep_id in ep_ids:
             for cid in core_ids[:2]:
                 if (ep_id, cid) not in seen_edges:
                     seen_edges.add((ep_id, cid))
-                    lines.append(f'    {ep_id} -->|"uses"| {cid}')
+                    lines.append(f'    {ep_id} -->|"calls"| {cid}')
         for cid in core_ids[:2]:
             for fid in folder_ids[:3]:
                 if (cid, fid) not in seen_edges:
                     seen_edges.add((cid, fid))
-                    lines.append(f'    {cid} -->|"part of"| {fid}')
+                    lines.append(f'    {cid} -->|"uses"| {fid}')
     elif ep_ids and folder_ids:
         for ep_id in ep_ids:
             for fid in folder_ids[:3]:
                 if (ep_id, fid) not in seen_edges:
                     seen_edges.add((ep_id, fid))
-                    lines.append(f'    {ep_id} -->|"coordinates"| {fid}')
+                    lines.append(f'    {ep_id} -->|"delegates to"| {fid}')
     else:
         repo_label = _sanitize_mermaid_label(facts.get("repo_full_name", "Repository"))
         lines.append(f'    ROOT["{repo_label}"]')
+        class_members["frontend"].append("ROOT")
+        lines.append('    USER -.->|"opens"| ROOT')
         if folder_ids:
             for fid in folder_ids[:4]:
                 lines.append(f'    ROOT -->|"contains"| {fid}')
         elif core_ids:
             for cid in core_ids[:4]:
-                lines.append(f'    ROOT -->|"contains"| {cid}')
+                lines.append(f'    ROOT -->|"uses"| {cid}')
         else:
             lines.append(f'    MODS["{facts.get("total_modules", 0)} Indexed Modules"]')
+            class_members["core"].append("MODS")
             lines.append('    ROOT -->|"indexes"| MODS')
 
+    if external_services:
+        anchor = (core_ids or folder_ids or ep_ids or ["ROOT"])[0]
+        for svc_id, _, svc_cls in external_services:
+            verb = "persists to" if svc_cls == "datastore" else "queries"
+            lines.append(f'    {anchor} -.->|"{verb}"| {svc_id}')
+
+    _append_gitdiagram_styles(lines, class_members, subgraph_ids)
     return "\n".join(lines)
 
 

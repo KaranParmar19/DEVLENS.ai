@@ -383,24 +383,46 @@ export function buildClientMermaidFallback(graphData?: GraphData | null): string
         groups.set(dirKey, [...(groups.get(dirKey) ?? []), id]);
       }
 
+      const frontendIds: string[] = [];
+      const backendIds: string[] = [];
+      const sgIds: string[] = [];
+      for (const id of finalIds) {
+        const pLower = pathFor(id).toLowerCase();
+        const mid = mmdIds.get(id)!;
+        if (/\.(jsx|tsx|vue|svelte)$/.test(pLower) || pLower.includes("dashboard/") || pLower.includes("client/") || pLower.includes("components/")) {
+          frontendIds.push(mid);
+        } else {
+          backendIds.push(mid);
+        }
+      }
+
       if (groups.size >= 2) {
         let gIdx = 0;
         for (const [dirName, ids] of groups.entries()) {
           const safeGroup = sanitizeMermaidLabel(dirName === "root" ? "Root Modules" : `${dirName}/`);
-          lines.push(`    subgraph SG_${gIdx++}["${safeGroup}"]`);
+          const sgId = `SG_${gIdx++}`;
+          sgIds.push(sgId);
+          lines.push(`    subgraph ${sgId}["${safeGroup}"]`);
           for (const id of ids) {
-            lines.push(`        ${mmdIds.get(id)}["${labelFor(id)}"]`);
+            lines.push(`        ${mmdIds.get(id)}["[${labelFor(id)}]"]`);
           }
           lines.push("    end");
         }
       } else {
         for (const id of finalIds) {
-          lines.push(`    ${mmdIds.get(id)}["${labelFor(id)}"]`);
+          lines.push(`    ${mmdIds.get(id)}["[${labelFor(id)}]"]`);
         }
       }
 
       for (const [src, tgt] of activeEdges) {
         lines.push(`    ${mmdIds.get(src)} -->|"imports"| ${mmdIds.get(tgt)}`);
+      }
+      lines.push("    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#1e3a8a,stroke-width:1.5px");
+      lines.push("    classDef backend fill:#d1fae5,stroke:#059669,color:#064e3b,stroke-width:1.5px");
+      if (frontendIds.length > 0) lines.push(`    class ${frontendIds.join(",")} frontend`);
+      if (backendIds.length > 0) lines.push(`    class ${backendIds.join(",")} backend`);
+      for (const sgId of sgIds) {
+        lines.push(`    style ${sgId} fill:#f8fafc,stroke:#cbd5e1,stroke-width:1px,color:#334155`);
       }
       return lines.join("\n");
     }
@@ -820,6 +842,8 @@ export function OnboardingDocView({
     return set;
   }, [graphData]);
 
+  const knownFilesList = useMemo(() => Array.from(knownPaths), [knownPaths]);
+
   const handleCopy = useCallback(() => {
     if (!markdownContent) return;
     navigator.clipboard.writeText(markdownContent);
@@ -1132,7 +1156,13 @@ export function OnboardingDocView({
           }
           elements.push(
             <div key={`mmd-${blockKey++}`} style={{ margin: "20px 0" }}>
-              <MermaidDiagramCard chart={codeText} title={diagramTitle} theme={theme} />
+              <MermaidDiagramCard
+                chart={codeText}
+                title={diagramTitle}
+                theme={theme}
+                onSelectFile={onSelectFile}
+                knownFiles={knownFilesList}
+              />
             </div>,
           );
           continue;
@@ -2347,6 +2377,8 @@ export function OnboardingDocView({
                       title={`${repoLabel} Architecture`}
                       theme={theme}
                       compact
+                      onSelectFile={onSelectFile}
+                      knownFiles={knownFilesList}
                     />
                     <div style={{ minWidth: 0 }}>
                       {renderMarkdownBlocks(heroSplit.proseMarkdown, undefined, false, 1)}
