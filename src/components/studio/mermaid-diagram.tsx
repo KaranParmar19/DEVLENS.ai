@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState, useCallback, useRef } from "react";
+import React, { useEffect, useId, useState, useCallback, useRef, useMemo } from "react";
 
 interface MermaidDiagramCardProps {
   chart: string;
@@ -201,6 +201,11 @@ export function MermaidDiagramCard({
   const isLight = theme === "light";
 
   const [svgMarkup, setSvgMarkup] = useState<string | null>(null);
+  // Memoize dangerouslySetInnerHTML so state updates (hover pill, zoom, drag) NEVER reset innerHTML and wipe live SVG hover styles
+  const memoizedSvgHtml = useMemo(
+    () => (svgMarkup ? { __html: svgMarkup } : undefined),
+    [svgMarkup],
+  );
   const [activeChartSource, setActiveChartSource] = useState<string>(() =>
     sanitizeMermaidSyntax(chart),
   );
@@ -449,7 +454,7 @@ export function MermaidDiagramCard({
 
             // Avoid repeating the same name twice (e.g. "Seo" + "SEO.jsx" or "Admin Page" + "AdminPage.jsx")
             if (normTitle && normStem && normTitle === normStem) {
-              targetEl.innerHTML = `<span class="devlens-node-title">${fileText}</span>`;
+              targetEl.innerHTML = `<span class="devlens-node-single">${fileText}</span>`;
             } else {
               targetEl.innerHTML = `<span class="devlens-node-title">${titleText}</span><br/><span class="devlens-node-file">${fileText}</span>`;
             }
@@ -463,7 +468,7 @@ export function MermaidDiagramCard({
         const idMatch = (nodeEl.id || "").match(/flowchart-(.+)-\d+$/);
         const nodeId = idMatch?.[1] || nodeEl.getAttribute("data-id") || null;
         const rawText = (nodeEl.textContent || "").replace(/\s+/g, " ").trim();
-        const titleSpan = nodeEl.querySelector<HTMLElement>(".devlens-node-title");
+        const titleSpan = nodeEl.querySelector<HTMLElement>(".devlens-node-title, .devlens-node-single");
         const displayTitle = titleSpan?.textContent?.trim() || rawText;
         const resolved =
           onSelectFile && knownFiles.length > 0
@@ -539,6 +544,15 @@ export function MermaidDiagramCard({
         });
       });
 
+      // Snapshot original inline styles on node shapes once so hover cleanup restores Mermaid classDef borders cleanly
+      nodes.forEach((n) => {
+        n.querySelectorAll<SVGElement>("rect, circle, path.basic, polygon").forEach((shape) => {
+          if (shape.dataset.origStyle === undefined) {
+            shape.dataset.origStyle = shape.getAttribute("style") ?? "";
+          }
+        });
+      });
+
       const activeRouteColor = isLight ? "#7c3aed" : "#a78bfa";
       const activeLabelColor = isLight ? "#5b21b6" : "#ddd6fe";
 
@@ -547,9 +561,14 @@ export function MermaidDiagramCard({
         nodes.forEach((n) => {
           n.classList.remove("devlens-node-hovered", "devlens-node-neighbor");
           n.style.removeProperty("opacity");
-          n.querySelectorAll<SVGElement>("rect, circle, path.basic").forEach((shape) => {
-            shape.style.removeProperty("stroke");
-            shape.style.removeProperty("stroke-width");
+          n.querySelectorAll<SVGElement>("rect, circle, path.basic, polygon").forEach((shape) => {
+            if (shape.dataset.origStyle !== undefined) {
+              if (shape.dataset.origStyle) {
+                shape.setAttribute("style", shape.dataset.origStyle);
+              } else {
+                shape.removeAttribute("style");
+              }
+            }
           });
         });
         edgeEntries.forEach(({ pathEl, labelEl, origMarkerEnd }) => {
@@ -588,9 +607,9 @@ export function MermaidDiagramCard({
 
         activeEl.classList.add("devlens-node-hovered");
         activeEl.style.setProperty("opacity", "1", "important");
-        activeEl.querySelectorAll<SVGElement>("rect, circle, path.basic").forEach((shape) => {
+        activeEl.querySelectorAll<SVGElement>("rect, circle, path.basic, polygon").forEach((shape) => {
           shape.style.setProperty("stroke", activeRouteColor, "important");
-          shape.style.setProperty("stroke-width", "2.25px", "important");
+          shape.style.setProperty("stroke-width", "2.5px", "important");
         });
 
         let connCount = 0;
@@ -848,26 +867,36 @@ export function MermaidDiagramCard({
         .devlens-mermaid-svg g.node path.basic {
           filter: drop-shadow(0 2px 6px ${isLight ? "rgba(15, 23, 42, 0.08)" : "rgba(0, 0, 0, 0.35)"});
         }
+        .devlens-mermaid-svg foreignObject {
+          overflow: visible !important;
+        }
         .devlens-mermaid-svg g.cluster > rect {
           rx: 14px;
           ry: 14px;
         }
         .devlens-mermaid-svg .cluster-label span,
         .devlens-mermaid-svg .cluster-label p {
-          font-family: var(--mf-mono, ui-monospace, monospace) !important;
-          font-size: 11px !important;
-          font-weight: 600 !important;
-          letter-spacing: 0.06em !important;
+          font-family: var(--mf-font, Inter, ui-sans-serif, system-ui, sans-serif) !important;
+          font-size: 10.5px !important;
+          font-weight: 700 !important;
+          letter-spacing: 0.05em !important;
           text-transform: uppercase !important;
+          white-space: nowrap !important;
         }
         .devlens-mermaid-svg .devlens-node-title {
           font-weight: 600;
-          font-size: 12.5px;
+          font-size: 12px;
           color: ${isLight ? "#0f172a" : "#f4f4f5"};
+        }
+        .devlens-mermaid-svg .devlens-node-single {
+          font-weight: 600;
+          font-size: 11.5px;
+          color: ${isLight ? "#0f172a" : "#f4f4f5"};
+          white-space: nowrap;
         }
         .devlens-mermaid-svg .devlens-node-file {
           font-family: var(--mf-mono, ui-monospace, monospace);
-          font-size: 10.5px;
+          font-size: 10px;
           color: ${isLight ? "#475569" : "#94a3b8"};
         }
         .devlens-mermaid-svg .edgePath path,
@@ -876,10 +905,19 @@ export function MermaidDiagramCard({
           stroke-linecap: round !important;
           transition: opacity 0.16s ease, stroke 0.16s ease, stroke-width 0.16s ease;
         }
-        .devlens-mermaid-svg .edgeLabel {
-          font-family: var(--mf-mono, ui-monospace, monospace) !important;
-          font-size: 10.5px !important;
+        .devlens-mermaid-svg .edgeLabel,
+        .devlens-mermaid-svg .edgeLabel span,
+        .devlens-mermaid-svg .edgeLabel p,
+        .devlens-mermaid-svg .labelBkg {
+          font-family: var(--mf-font, Inter, ui-sans-serif, system-ui, sans-serif) !important;
+          font-size: 11px !important;
+          overflow: visible !important;
+          white-space: nowrap !important;
           transition: opacity 0.16s ease, color 0.16s ease;
+        }
+        .devlens-mermaid-svg .labelBkg {
+          padding: 1px 5px !important;
+          border-radius: 4px !important;
         }
         .devlens-mermaid-svg g.node {
           transition: opacity 0.16s ease, filter 0.16s ease;
@@ -1223,7 +1261,7 @@ export function MermaidDiagramCard({
             >
               <code>{activeChartSource || chart}</code>
             </pre>
-          ) : svgMarkup ? (
+          ) : svgMarkup && memoizedSvgHtml ? (
             <div
               ref={inlineSvgRef}
               className="devlens-mermaid-svg"
@@ -1233,7 +1271,7 @@ export function MermaidDiagramCard({
                 justifyContent: "center",
                 alignItems: "flex-start",
               }}
-              dangerouslySetInnerHTML={{ __html: svgMarkup }}
+              dangerouslySetInnerHTML={memoizedSvgHtml}
             />
           ) : renderError ? (
             <div style={{ width: "100%" }}>
@@ -1712,7 +1750,7 @@ export function MermaidDiagramCard({
                 >
                   <code>{activeChartSource || chart}</code>
                 </pre>
-              ) : (
+              ) : memoizedSvgHtml ? (
                 <div
                   ref={modalSvgRef}
                   className="devlens-mermaid-svg devlens-mmd-modal-svg"
@@ -1724,9 +1762,9 @@ export function MermaidDiagramCard({
                     display: "flex",
                     justifyContent: "center",
                   }}
-                  dangerouslySetInnerHTML={{ __html: svgMarkup }}
+                  dangerouslySetInnerHTML={memoizedSvgHtml}
                 />
-              )}
+              ) : null}
             </div>
           </div>
         </div>

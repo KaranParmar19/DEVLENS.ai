@@ -19,6 +19,8 @@ interface ArchitectureCanvasProps {
   } | null;
   preferredLayoutMode?: "lanes" | "radial" | "diagram";
   preferredLayoutNonce?: number;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
   activeFile?: string | null;
   onSelectNode: (nodeId: string, path: string) => void;
   onAskCopilotAboutFile: (path: string) => void;
@@ -33,6 +35,8 @@ export function ArchitectureCanvas({
   pipelineDiagram = null,
   preferredLayoutMode,
   preferredLayoutNonce,
+  isFullscreen = false,
+  onToggleFullscreen,
   activeFile,
   onSelectNode,
   onAskCopilotAboutFile,
@@ -798,6 +802,52 @@ export function ArchitectureCanvas({
           >
             <span>⊞</span> Diagram
           </button>
+          {onToggleFullscreen && (
+            <>
+              <div
+                style={{
+                  width: 1,
+                  height: 16,
+                  background: isLight ? "rgba(0, 0, 0, 0.12)" : "rgba(255, 255, 255, 0.14)",
+                  margin: "0 3px",
+                  alignSelf: "center",
+                }}
+              />
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                aria-pressed={isFullscreen}
+                aria-label={isFullscreen ? "Exit full screen" : "Expand canvas to full screen"}
+                title={isFullscreen ? "Exit full screen (Esc)" : "Expand center canvas to full screen"}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: 999,
+                  border: "none",
+                  background: isFullscreen
+                    ? isLight
+                      ? "#09090b"
+                      : "#ffffff"
+                    : "transparent",
+                  color: isFullscreen
+                    ? isLight
+                      ? "#ffffff"
+                      : "#000000"
+                    : isLight
+                    ? "rgba(9, 9, 11, 0.78)"
+                    : "rgba(255, 255, 255, 0.75)",
+                  fontWeight: isFullscreen ? 600 : 500,
+                  cursor: "pointer",
+                  transition: "all 0.15s",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                }}
+              >
+                <span aria-hidden="true">{isFullscreen ? "⤡" : "⤢"}</span>
+                <span>{isFullscreen ? "Exit Full Screen" : "Full Screen"}</span>
+              </button>
+            </>
+          )}
         </div>
 
         {layoutMode !== "diagram" && (

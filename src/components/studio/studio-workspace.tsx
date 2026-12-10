@@ -105,6 +105,17 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
 
   const [explorerCollapsed, setExplorerCollapsed] = useState(false);
   const [copilotCollapsed, setCopilotCollapsed] = useState(false);
+  const [isCenterFullscreen, setIsCenterFullscreen] = useState(false);
+
+  // Escape exits center full-screen mode cleanly
+  useEffect(() => {
+    if (!isCenterFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsCenterFullscreen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isCenterFullscreen]);
 
   // Hydrate persisted studio layout preferences after mount to prevent React #418 SSR mismatches
   useEffect(() => {
@@ -611,7 +622,19 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
         <main
           className="dx-workspace-center-stage"
           data-tour="studio-canvas"
-          style={{ flex: 1, position: "relative", overflow: "hidden", minWidth: 0 }}
+          style={
+            isCenterFullscreen
+              ? {
+                  position: "fixed",
+                  inset: 0,
+                  zIndex: 1200,
+                  width: "100vw",
+                  height: "100vh",
+                  overflow: "hidden",
+                  backgroundColor: isLight ? "#f8f8fa" : "#08080a",
+                }
+              : { flex: 1, position: "relative", overflow: "hidden", minWidth: 0 }
+          }
         >
           <AnimatePresence mode="wait">
             <motion.div
@@ -631,6 +654,8 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
                   pipelineDiagram={pipelineDiagram}
                   preferredLayoutMode={canvasLayoutRequest.mode}
                   preferredLayoutNonce={canvasLayoutRequest.nonce}
+                  isFullscreen={isCenterFullscreen}
+                  onToggleFullscreen={() => setIsCenterFullscreen((v) => !v)}
                   activeFile={activeFile}
                   onSelectNode={(_id, path) => setActiveFile(path)}
                   onAskCopilotAboutFile={(path) => {
