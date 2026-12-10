@@ -185,17 +185,14 @@ Clients manage OAuth2 refresh and caching in [[src/client.py]].
   });
 
   it("repairs unquoted bracket labels and unicode arrows in LLM Mermaid syntax", () => {
-    const broken = `flowchart TD
-    USER(("User"))
-    FE[Frontend Shell<br/>[src/routes/]]
-    API[Backend API<br/>[backend/app/main.py]]
-    USER →|"opens"| FE
-    FE →|"calls"| API`;
+    const broken = `flowchart TD\r\n    USER(("User"))\r\n    FE[Frontend Shell<br/>[src/routes/]]\r\n    API[Backend API<br/>[backend/app/main.py]]\r\n    USER →|"opens"| FE\r\n    FE →|"calls"| API\r\n    click FE "https://github.com/org/repo/blob/main/src/routes/"`;
     const fixed = sanitizeMermaidSyntax(broken);
     expect(fixed).toContain('FE["Frontend Shell<br/>[src/routes/]"]');
     expect(fixed).toContain('API["Backend API<br/>[backend/app/main.py]"]');
     expect(fixed).toContain('USER -->|"opens"| FE');
     expect(fixed).not.toContain("→");
+    expect(fixed).not.toContain("click FE");
+    expect(fixed).not.toContain("\r");
   });
 
   it("builds a complete vertical GitDiagram and replaces sparse LLM stubs when graphData is rich", () => {

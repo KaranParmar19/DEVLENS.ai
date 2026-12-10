@@ -115,9 +115,115 @@ async function normalizeCatastrophicSsrResponse(
   return brandedErrorResponse();
 }
 
+const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const MERMAID_FENCE_RE = /```mermaid\s*\r?\n([\s\S]*?)```/i;
+
+async function handleGitDiagramProxy(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const rawRepo = (url.searchParams.get("repo") || "")
+    .trim()
+    .replace(/^https?:\/\/(www\.)?github\.com\//i, "")
+    .replace(/\.git$/i, "")
+    .replace(/^\/+|\/+$/g, "");
+
+  if (!REPO_SLUG_RE.test(rawRepo)) {
+    return new Response(
+      JSON.stringify({ found: false, source: "invalid", error: "Invalid repo slug" }),
+      { status: 400, headers: { "content-type": "application/json; charset=utf-8" } },
+    );
+  }
+
+  const externalUrl = `https://gitdiagram.com/${rawRepo}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_500);
+  try {
+    const upstream = await fetch(`${externalUrl}.md`, {
+      method: "GET",
+      headers: { "User-Agent": "DevLensAI/1.0" },
+      signal: controller.signal,
+    });
+    if (!upstream.ok) {
+      return new Response(
+        JSON.stringify({
+          found: false,
+          source: "miss",
+          repo: rawRepo,
+          external_url: externalUrl,
+        }),
+        {
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "public, max-age=120",
+          },
+        },
+      );
+    }
+
+    const md = await upstream.text();
+    const match = md.match(MERMAID_FENCE_RE);
+    const code = match?.[1]?.trim() || "";
+    const firstLine = (code.split(/\r?\n/)[0] || "").trim().toLowerCase();
+    const hasHeader = firstLine.startsWith("flowchart ") || firstLine.startsWith("graph ");
+    const hasEdges = /(-->|-\.->|==>)/.test(code);
+
+    if (!code || !hasHeader || !hasEdges) {
+      return new Response(
+        JSON.stringify({
+          found: false,
+          source: "miss",
+          repo: rawRepo,
+          external_url: externalUrl,
+        }),
+        {
+          status: 200,
+          headers: { "content-type": "application/json; charset=utf-8" },
+        },
+      );
+    }
+
+    return new Response(
+      JSON.stringify({
+        found: true,
+        mermaid: code,
+        source: "gitdiagram",
+        repo: rawRepo,
+        external_url: externalUrl,
+      }),
+      {
+        status: 200,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "public, max-age=600",
+        },
+      },
+    );
+  } catch {
+    return new Response(
+      JSON.stringify({
+        found: false,
+        source: "miss",
+        repo: rawRepo,
+        external_url: externalUrl,
+      }),
+      {
+        status: 200,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      },
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
+      const reqUrl = new URL(request.url);
+      if (reqUrl.pathname === "/api/gitdiagram" && request.method === "GET") {
+        return await handleGitDiagramProxy(request);
+      }
+
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
       return await normalizeCatastrophicSsrResponse(response, request);

@@ -242,7 +242,20 @@ export const api = {
     }
   },
 
-  // GitDiagram / AST Architecture Diagram pipeline
+  // Fast Cloudflare Worker edge GitDiagram proxy (same-origin, zero CORS, works immediately without Render cold start)
+  getEdgeGitDiagram: async (repoSlug: string) => {
+    const res = await fetch(`/api/gitdiagram?repo=${encodeURIComponent(repoSlug)}`);
+    if (!res.ok) return null;
+    return res.json() as Promise<{
+      found: boolean;
+      mermaid?: string;
+      source: "gitdiagram" | "miss" | "invalid";
+      repo?: string;
+      external_url?: string;
+    }>;
+  },
+
+  // GitDiagram / AST Architecture Diagram pipeline (backend fallback)
   getSessionDiagram: (sessionId: string) =>
     apiFetch<{
       mermaid: string;

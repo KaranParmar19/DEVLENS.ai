@@ -265,29 +265,48 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
       });
   }, [analysisState.sessionId, sessionId]);
 
-  // Auto-fetch GitDiagram pipeline diagram (prefers GitDiagram for public repos, falls back to DevLens AST)
+  // Auto-fetch GitDiagram pipeline diagram:
+  // 1) Try our fast Cloudflare edge proxy (`/api/gitdiagram?repo=owner/name`) immediately (<200ms)
+  // 2) Fall back to backend `/api/v1/sessions/{sid}/diagram` if edge misses
   useEffect(() => {
     const sid = analysisState.sessionId ?? sessionId;
-    if (!sid || !isRepoReady) return;
+    if (!isRepoReady) return;
     let cancelled = false;
-    api
-      .getSessionDiagram(sid)
-      .then((res) => {
-        if (!cancelled && res?.mermaid) {
+
+    (async () => {
+      try {
+        const edgeRes = await api.getEdgeGitDiagram(repoLabel);
+        if (!cancelled && edgeRes?.found && edgeRes.mermaid) {
           setPipelineDiagram({
-            mermaid: res.mermaid,
-            source: res.source,
-            externalUrl: res.external_url,
+            mermaid: edgeRes.mermaid,
+            source: "gitdiagram",
+            externalUrl: edgeRes.external_url || `https://gitdiagram.com/${repoLabel}`,
+          });
+          return;
+        }
+      } catch {
+        // Ignore edge proxy error and fall through to backend
+      }
+
+      if (!sid || cancelled) return;
+      try {
+        const backendRes = await api.getSessionDiagram(sid);
+        if (!cancelled && backendRes?.mermaid) {
+          setPipelineDiagram({
+            mermaid: backendRes.mermaid,
+            source: backendRes.source,
+            externalUrl: backendRes.external_url,
           });
         }
-      })
-      .catch(() => {
-        // Non-fatal: client AST diagram remains active
-      });
+      } catch {
+        // Non-fatal: client vertical AST diagram remains active
+      }
+    })();
+
     return () => {
       cancelled = true;
     };
-  }, [analysisState.sessionId, sessionId, isRepoReady]);
+  }, [analysisState.sessionId, sessionId, isRepoReady, repoLabel]);
 
   // Auto-fetch onboarding doc as soon as repository indexing is ready
   useEffect(() => {

@@ -47,13 +47,15 @@ export function parseMermaidEdgeEndpoints(
 }
 
 /**
- * Repairs common Mermaid syntax defects produced by LLMs before rendering, such as:
- * - Unquoted rectangular labels containing nested brackets (e.g. `FE[Shell<br/>[src/app.tsx]]`)
- * - Unicode right-arrows (`→`) instead of `-->`
- * - Accidental fenced ```mermaid wrappers
+ * Repairs common Mermaid syntax defects produced by LLMs or external providers before rendering:
+ * - Normalizes CRLF line endings
+ * - Strips external `click node "https://..."` lines (GitDiagram links) so clicks stay inside DevLens Studio
+ * - Quotes unquoted rectangular labels containing nested brackets (e.g. `FE[Shell<br/>[src/app.tsx]]`)
+ * - Replaces Unicode right-arrows (`→`) with `-->`
+ * - Strips accidental fenced ```mermaid wrappers
  */
 export function sanitizeMermaidSyntax(raw: string): string {
-  let text = (raw || "").trim();
+  let text = (raw || "").replace(/\r\n?/g, "\n").trim();
   if (!text) return "";
 
   if (text.startsWith("```")) {
@@ -65,7 +67,13 @@ export function sanitizeMermaidSyntax(raw: string): string {
   }
 
   const nodeDeclRe = /^(\s*)([A-Za-z][A-Za-z0-9_-]*)\[(?!\[|\(|")(.*?)\]\s*$/;
-  const fixedLines = text.split("\n").map((rawLine) => {
+  const clickDirectiveRe = /^\s*click\s+[A-Za-z0-9_-]+\s+/i;
+  const fixedLines: string[] = [];
+
+  for (const rawLine of text.split("\n")) {
+    if (clickDirectiveRe.test(rawLine)) {
+      continue;
+    }
     const line = rawLine.replace(/\u2192/g, "-->").replace(/\u2014|\u2013/g, "-");
     const trimmed = line.trimStart();
     if (
@@ -74,18 +82,34 @@ export function sanitizeMermaidSyntax(raw: string): string {
       trimmed.startsWith("style ") ||
       trimmed.startsWith("subgraph ")
     ) {
-      return line;
+      fixedLines.push(line);
+      continue;
     }
     const m = line.match(nodeDeclRe);
     if (m) {
       const [, indent, nid, innerLabel] = m;
       const safeLabel = innerLabel.replace(/"/g, "'").trim();
-      return `${indent}${nid}["${safeLabel}"]`;
+      fixedLines.push(`${indent}${nid}["${safeLabel}"]`);
+      continue;
     }
-    return line;
-  });
+    fixedLines.push(line);
+  }
 
   return fixedLines.join("\n").trim();
+}
+
+// Module-level serialized queue and monotonic ID counter so Mermaid's global singleton
+// never collides across React StrictMode remounts or multiple visible MermaidDiagramCards.
+let mermaidRenderQueue: Promise<void> = Promise.resolve();
+let mermaidRenderSeq = 0;
+
+function enqueueMermaidTask<T>(task: () => Promise<T>): Promise<T> {
+  const result = mermaidRenderQueue.then(task, task);
+  mermaidRenderQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
 }
 
 /**
@@ -182,6 +206,7 @@ export function MermaidDiagramCard({
   );
   const [svgNaturalSize, setSvgNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   // Inline / full-canvas scroll + zoom state
   const [inlineZoom, setInlineZoom] = useState<number>(1);
@@ -226,7 +251,8 @@ export function MermaidDiagramCard({
       return;
     }
 
-    (async () => {
+    enqueueMermaidTask(async () => {
+      if (cancelled) return;
       try {
         const mod = await import("@streamdown/mermaid");
         const instance = mod.mermaid.getMermaid({
@@ -244,15 +270,15 @@ export function MermaidDiagramCard({
           themeVariables: isLight
             ? {
                 background: "#fafafc",
-                primaryColor: "#dbeafe",
+                primaryColor: "#f4f8ff",
                 primaryTextColor: "#0f172a",
-                primaryBorderColor: "#2563eb",
+                primaryBorderColor: "#93c5fd",
                 lineColor: "#64748b",
-                secondaryColor: "#fef3c7",
+                secondaryColor: "#fffaf5",
                 tertiaryColor: "#f8fafc",
-                clusterBkg: "#f8fafc",
+                clusterBkg: "#f1f5f9",
                 clusterBorder: "#cbd5e1",
-                edgeLabelBackground: "#ffffff",
+                edgeLabelBackground: "#fafafc",
                 fontSize: "13px",
                 fontFamily: "var(--mf-font, 'Geist', sans-serif)",
               }
@@ -272,16 +298,25 @@ export function MermaidDiagramCard({
               },
         });
 
-        const renderId = `devlens-mmd-${reactId}-${isLight ? "l" : "d"}`;
+        const safePrefix = (reactId || "mmd").replace(/^[^a-zA-Z]+/, "") || "mmd";
+        const renderWithUniqueId = async (source: string) => {
+          const uid = `devlens-${safePrefix}-${++mermaidRenderSeq}`;
+          try {
+            return await instance.render(uid, source);
+          } finally {
+            document.getElementById(`d${uid}`)?.remove();
+          }
+        };
+
         try {
-          const result = await instance.render(renderId, primaryCandidate || fallbackCandidate);
+          const result = await renderWithUniqueId(primaryCandidate || fallbackCandidate);
           if (!cancelled) {
             setActiveChartSource(primaryCandidate || fallbackCandidate);
             setSvgMarkup(result.svg);
           }
         } catch (primaryErr) {
           if (fallbackCandidate && fallbackCandidate !== primaryCandidate) {
-            const fallbackResult = await instance.render(`${renderId}-fb`, fallbackCandidate);
+            const fallbackResult = await renderWithUniqueId(fallbackCandidate);
             if (!cancelled) {
               setActiveChartSource(fallbackCandidate);
               setSvgMarkup(fallbackResult.svg);
@@ -295,12 +330,12 @@ export function MermaidDiagramCard({
           setRenderError(err instanceof Error ? err.message : "Failed to render Mermaid diagram.");
         }
       }
-    })();
+    });
 
     return () => {
       cancelled = true;
     };
-  }, [chart, fallbackChart, isLight, reactId]);
+  }, [chart, fallbackChart, isLight, reactId, retryNonce]);
 
   // Measure rendered SVG natural viewBox size so inline scroll/zoom stays crisp and never squished
   useEffect(() => {
@@ -1108,6 +1143,41 @@ export function MermaidDiagramCard({
               >
                 Inspect
               </button>
+
+              {externalDiagramUrl && (
+                <a
+                  href={externalDiagramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={
+                    sourceLabel === "GitDiagram"
+                      ? "Loaded live from GitDiagram. Open on gitdiagram.com"
+                      : "Open or generate on gitdiagram.com"
+                  }
+                  style={{
+                    ...inlineBtnStyle(
+                      sourceLabel === "GitDiagram"
+                        ? isLight
+                          ? "#f5f3ff"
+                          : "rgba(124, 58, 237, 0.22)"
+                        : controlBg,
+                      sourceLabel === "GitDiagram"
+                        ? isLight
+                          ? "#c4b5fd"
+                          : "rgba(167, 139, 250, 0.45)"
+                        : borderColor,
+                      sourceLabel === "GitDiagram"
+                        ? isLight
+                          ? "#5b21b6"
+                          : "#ddd6fe"
+                        : primaryText,
+                    ),
+                    textDecoration: "none",
+                  }}
+                >
+                  {sourceLabel === "GitDiagram" ? "GitDiagram ✓ ↗" : "GitDiagram ↗"}
+                </a>
+              )}
             </div>
           </div>
         )}
@@ -1169,13 +1239,43 @@ export function MermaidDiagramCard({
             <div style={{ width: "100%" }}>
               <div
                 style={{
-                  fontFamily: "var(--mf-mono, monospace)",
-                  fontSize: "0.75rem",
-                  color: mutedText,
-                  marginBottom: 8,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 8,
+                  marginBottom: 10,
                 }}
               >
-                Diagram source (preview unavailable)
+                <span
+                  style={{
+                    fontFamily: "var(--mf-mono, monospace)",
+                    fontSize: "0.75rem",
+                    color: mutedText,
+                  }}
+                >
+                  {/dynamically imported module|Failed to fetch|Loading chunk/i.test(renderError)
+                    ? "App updated on server. Reload the page to load the latest diagram renderer."
+                    : `Diagram preview error: ${renderError.slice(0, 140)}`}
+                </span>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    onClick={() => setRetryNonce((n) => n + 1)}
+                    style={inlineBtnStyle(controlBg, borderColor, primaryText)}
+                  >
+                    Retry
+                  </button>
+                  {/dynamically imported module|Failed to fetch|Loading chunk/i.test(renderError) && (
+                    <button
+                      type="button"
+                      onClick={() => window.location.reload()}
+                      style={inlineBtnStyle(activeBg, borderColor, activeText)}
+                    >
+                      Reload Page
+                    </button>
+                  )}
+                </div>
               </div>
               <pre
                 className="devlens-scroll"
