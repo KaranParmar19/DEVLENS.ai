@@ -452,7 +452,10 @@ function isRichLayeredMermaid(code: string): boolean {
   const lines = code.split("\n");
   const edgeCount = lines.filter((l) => /(-->|-\.->|==>)/.test(l)).length;
   const sgCount = lines.filter((l) => /^\s*subgraph\b/.test(l)).length;
-  return sgCount >= 1 && edgeCount >= 6;
+  const hasLegacyClusterBug =
+    /^\s*direction\s+(?:TB|TD|BT|RL|LR)\s*$/im.test(code) ||
+    /^\s*[A-Za-z0-9_-]+\s*~~~\s*[A-Za-z0-9_-]+\s*$/m.test(code);
+  return sgCount >= 1 && edgeCount >= 6 && !hasLegacyClusterBug;
 }
 
 function humanizeClientComponentRole(filePath: string): string {
@@ -505,6 +508,9 @@ function humanizeClientComponentRole(filePath: string): string {
     apm: "APM",
     cli: "CLI",
     sdk: "SDK",
+    seo: "SEO",
+    http: "HTTP",
+    sql: "SQL",
   };
   const words = stem
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
@@ -528,7 +534,7 @@ function classifyClientArchLayer(filePath: string): [string, string, string] {
 
   const isFrontendExt = [".jsx", ".tsx", ".vue", ".svelte"].includes(ext);
   const isFrontendDir = dirs.some((s) =>
-    ["client", "frontend", "web", "dashboard", "ui", "pages", "views", "components", "hooks", "context", "contexts", "routes"].includes(s),
+    ["client", "frontend", "web", "dashboard", "ui", "pages", "views", "components", "hooks", "context", "contexts", "routes", "data", "sections", "layouts"].includes(s),
   );
   const isBackendDir = dirs.some((s) =>
     ["backend", "server", "api", "collector", "worker", "workers", "tasks", "controllers", "routers", "middleware", "services", "models", "schemas", "db", "database", "rag", "agent", "core"].includes(s),
@@ -537,7 +543,7 @@ function classifyClientArchLayer(filePath: string): [string, string, string] {
   if (isBackendDir && !isFrontendExt) {
     if (
       dirs.some((s) => ["models", "schemas", "db", "database", "rag", "vector", "tasks", "worker", "workers", "agent", "core"].includes(s)) ||
-      /(model|schema|db|database|store|worker|task|agent|graph|embed|chunk|ingest|seed|queue)/.test(base)
+      /(model|schema|db|database|store|worker|task|agent|graph|embed|chunk|ingest|seed|queue|storage)/.test(base)
     ) {
       return ["core_data", "Core Logic and Data Layer", "core"];
     }
@@ -545,10 +551,21 @@ function classifyClientArchLayer(filePath: string): [string, string, string] {
   }
 
   if (isFrontendExt || isFrontendDir || (parts[0] === "src" && [".ts", ".tsx", ".js", ".jsx"].includes(ext))) {
-    if (/(auth|login|signup|app\.|router|layout|home|landing|dashboard|nav|toast|provider|context|lib\/|api\.)/.test(norm)) {
+    const isPageDir = dirs.some((s) => ["pages", "views", "routes", "screens"].includes(s));
+    const isComponentDir = dirs.some((s) => ["components", "widgets", "sections", "data", "utils", "hooks", "context", "contexts"].includes(s));
+    if (
+      /^(main|app|__root|root|_app|_document|layout|router)\.(jsx|tsx|js|ts)$/.test(base) ||
+      (/^index\.(jsx|tsx|js|ts)$/.test(base) && !isPageDir && !isComponentDir)
+    ) {
       return ["frontend_shell", "Frontend Shell and Routing", "frontend"];
     }
-    return ["feature_ui", "Interactive Workspace UI", "feature"];
+    if (
+      isPageDir ||
+      /(page|home|landing|dashboard|room|login|signup|study)\.(jsx|tsx|js|ts)$/.test(base)
+    ) {
+      return ["pages_views", "Pages and Views", "feature"];
+    }
+    return ["feature_ui", "Components, State and Data", "ui"];
   }
 
   if (parts.length >= 2) {
@@ -639,7 +656,7 @@ export function buildCompleteVerticalGitDiagram(graphData?: GraphData | null): s
     return buildClientMermaidFallback(graphData);
   }
 
-  const maxNodes = 20;
+  const maxNodes = 26;
   const selected: string[] = [];
   const selectedSet = new Set<string>();
   const addPath = (p: string) => {
@@ -698,7 +715,7 @@ export function buildCompleteVerticalGitDiagram(graphData?: GraphData | null): s
 
   const activeEdges = allEdges
     .filter(([src, dst]) => selectedSet.has(src) && selectedSet.has(dst))
-    .slice(0, 30);
+    .slice(0, 42);
 
   const connectedPaths: string[] = [];
   const connectedSet = new Set<string>();
@@ -751,6 +768,7 @@ export function buildCompleteVerticalGitDiagram(graphData?: GraphData | null): s
     actor: ["USER"],
     frontend: [],
     feature: [],
+    ui: [],
     backend: [],
     core: [],
     datastore: [],
@@ -768,7 +786,14 @@ export function buildCompleteVerticalGitDiagram(graphData?: GraphData | null): s
     classMembers[layer[2]].push(nid);
   });
 
-  const layerOrder = ["frontend_shell", "feature_ui", "backend_api", "core_data", "core_root"];
+  const layerOrder = [
+    "frontend_shell",
+    "pages_views",
+    "feature_ui",
+    "backend_api",
+    "core_data",
+    "core_root",
+  ];
   const grouped = new Map<string, { title: string; paths: string[] }>();
   for (const p of connectedPaths) {
     const [lKey, lTitle] = nodeLayers.get(p)!;
@@ -783,36 +808,26 @@ export function buildCompleteVerticalGitDiagram(graphData?: GraphData | null): s
   ];
 
   const subgraphStyles: Array<[string, string]> = [];
-  const tierTopNodes: string[] = [];
-  const tierBottomNodes: string[] = [];
 
+  // IMPORTANT: Never emit `direction` statements inside Mermaid subgraphs; in Mermaid v11,
+  // nested `direction` clips cross-subgraph arrows at the outer cluster border instead of
+  // routing them directly to the target node box.
   orderedKeys.forEach((gKey, gIdx) => {
     const group = grouped.get(gKey)!;
     const sgId = `SG_${gIdx}`;
     subgraphStyles.push([sgId, gKey]);
     lines.push(`    subgraph ${sgId}["${sanitizeMermaidLabel(group.title)}"]`);
-    lines.push("        direction TB");
     for (const p of group.paths) {
       const role = humanizeClientComponentRole(p);
       lines.push(`        ${nodeIds.get(p)}["${role}<br/>[${shortFile(p)}]"]`);
     }
     lines.push("    end");
-
-    const topSorted = [...group.paths].sort(
-      (a, b) => (outDeg.get(b) ?? 0) - (outDeg.get(a) ?? 0) || (inDeg.get(a) ?? 0) - (inDeg.get(b) ?? 0),
-    );
-    const botSorted = [...group.paths].sort(
-      (a, b) => (outDeg.get(a) ?? 0) - (outDeg.get(b) ?? 0) || (inDeg.get(b) ?? 0) - (inDeg.get(a) ?? 0),
-    );
-    tierTopNodes.push(nodeIds.get(topSorted[0])!);
-    tierBottomNodes.push(nodeIds.get(botSorted[0])!);
   });
 
   if (externalServices.length > 0) {
     const extSg = `SG_${orderedKeys.length}`;
     subgraphStyles.push([extSg, "external"]);
     lines.push(`    subgraph ${extSg}["External Services and Storage"]`);
-    lines.push("        direction LR");
     for (const [svcId, svcLabel, svcCls] of externalServices) {
       if (svcCls === "datastore") {
         lines.push(`        ${svcId}[("${svcLabel}")]`);
@@ -824,24 +839,29 @@ export function buildCompleteVerticalGitDiagram(graphData?: GraphData | null): s
     lines.push("    end");
   }
 
-  const frontendPaths = connectedPaths.filter((p) => ["frontend", "feature"].includes(nodeLayers.get(p)![2]));
+  const frontendPaths = connectedPaths.filter((p) =>
+    ["frontend", "feature", "ui"].includes(nodeLayers.get(p)![2]),
+  );
   const backendPaths = connectedPaths.filter((p) => nodeLayers.get(p)![0] === "backend_api");
   const corePaths = connectedPaths.filter((p) => nodeLayers.get(p)![0] === "core_data");
 
-  // Top actor -> primary root
+  // Top actor -> primary entry root (prefer main/App in frontend_shell, else top-level page)
   if (frontendPaths.length > 0) {
+    const shellPaths = frontendPaths.filter((p) => nodeLayers.get(p)![0] === "frontend_shell");
+    const pagePaths = frontendPaths.filter((p) => nodeLayers.get(p)![0] === "pages_views");
     const rootFe =
-      frontendPaths.find((p) => nodeLayers.get(p)![0] === "frontend_shell" && (inDeg.get(p) ?? 0) === 0) ||
-      frontendPaths.find((p) => nodeLayers.get(p)![0] === "frontend_shell") ||
+      shellPaths.find((p) => /(^|\/)(main|index)\.(jsx|tsx|js|ts)$/i.test(p)) ||
+      shellPaths.find((p) => /(^|\/)(app|__root|router)\.(jsx|tsx|js|ts)$/i.test(p)) ||
+      shellPaths.find((p) => (inDeg.get(p) ?? 0) === 0) ||
+      shellPaths[0] ||
+      pagePaths.find((p) => (inDeg.get(p) ?? 0) === 0) ||
+      pagePaths[0] ||
       frontendPaths[0];
     lines.push(`    USER -.->|"opens"| ${nodeIds.get(rootFe)}`);
-  } else {
-    lines.push(`    USER -.->|"calls"| ${tierTopNodes[0]}`);
-  }
-
-  // Enforce strict vertical top-to-bottom tier stacking
-  for (let t = 0; t < tierBottomNodes.length - 1; t++) {
-    lines.push(`    ${tierBottomNodes[t]} ~~~ ${tierTopNodes[t + 1]}`);
+  } else if (connectedPaths.length > 0) {
+    const firstRoot =
+      connectedPaths.find((p) => (inDeg.get(p) ?? 0) === 0) || connectedPaths[0];
+    lines.push(`    USER -.->|"calls"| ${nodeIds.get(firstRoot)}`);
   }
 
   let hasFeToBe = false;
@@ -849,7 +869,7 @@ export function buildCompleteVerticalGitDiagram(graphData?: GraphData | null): s
     const verb = inferClientEdgeVerb(src, dst);
     lines.push(`    ${nodeIds.get(src)} -->|"${verb}"| ${nodeIds.get(dst)}`);
     if (
-      ["frontend", "feature"].includes(nodeLayers.get(src)![2]) &&
+      ["frontend", "feature", "ui"].includes(nodeLayers.get(src)![2]) &&
       ["backend", "core"].includes(nodeLayers.get(dst)![2])
     ) {
       hasFeToBe = true;
@@ -861,9 +881,9 @@ export function buildCompleteVerticalGitDiagram(graphData?: GraphData | null): s
       const aApi = /(api\.|client|socket|authcontext)/.test(a.toLowerCase()) ? 0 : 1;
       const bApi = /(api\.|client|socket|authcontext)/.test(b.toLowerCase()) ? 0 : 1;
       if (aApi !== bApi) return aApi - bApi;
-      const aFeat = nodeLayers.get(a)![0] === "feature_ui" ? 0 : 1;
-      const bFeat = nodeLayers.get(b)![0] === "feature_ui" ? 0 : 1;
-      return aFeat - bFeat;
+      const aUi = nodeLayers.get(a)![0] === "feature_ui" ? 0 : 1;
+      const bUi = nodeLayers.get(b)![0] === "feature_ui" ? 0 : 1;
+      return aUi - bUi;
     })[0];
     const entryBe = [...backendPaths].sort(
       (a, b) => (inDeg.get(a) ?? 0) - (inDeg.get(b) ?? 0) || (outDeg.get(b) ?? 0) - (outDeg.get(a) ?? 0),
@@ -885,6 +905,7 @@ export function buildCompleteVerticalGitDiagram(graphData?: GraphData | null): s
   lines.push("    classDef actor fill:#e0e7ff,stroke:#6366f1,color:#1e1b4b,stroke-width:1.5px");
   lines.push("    classDef frontend fill:#f4f8ff,stroke:#93c5fd,color:#0f172a,stroke-width:1.25px");
   lines.push("    classDef feature fill:#fffaf5,stroke:#fdba74,color:#0f172a,stroke-width:1.25px");
+  lines.push("    classDef ui fill:#fdf4ff,stroke:#e879f9,color:#0f172a,stroke-width:1.25px");
   lines.push("    classDef backend fill:#f0fdf7,stroke:#6ee7b7,color:#0f172a,stroke-width:1.25px");
   lines.push("    classDef core fill:#faf7ff,stroke:#c4b5fd,color:#0f172a,stroke-width:1.25px");
   lines.push("    classDef datastore fill:#fffbeb,stroke:#f59e0b,color:#78350f,stroke-width:1.25px");
@@ -897,7 +918,8 @@ export function buildCompleteVerticalGitDiagram(graphData?: GraphData | null): s
   }
   const sgPalette: Record<string, string> = {
     frontend_shell: "fill:#e0ecff,stroke:#93c5fd,stroke-width:1.25px,color:#1e40af",
-    feature_ui: "fill:#ffedd5,stroke:#fdba74,stroke-width:1.25px,color:#9a3412",
+    pages_views: "fill:#ffedd5,stroke:#fdba74,stroke-width:1.25px,color:#9a3412",
+    feature_ui: "fill:#fae8ff,stroke:#e879f9,stroke-width:1.25px,color:#86198f",
     backend_api: "fill:#d1fae5,stroke:#6ee7b7,stroke-width:1.25px,color:#065f46",
     core_data: "fill:#ede9fe,stroke:#c4b5fd,stroke-width:1.25px,color:#5b21b6",
     external: "fill:#fef9c3,stroke:#fde047,stroke-width:1.25px,color:#854d0e",

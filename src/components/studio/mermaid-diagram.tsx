@@ -68,6 +68,10 @@ export function sanitizeMermaidSyntax(raw: string): string {
 
   const nodeDeclRe = /^(\s*)([A-Za-z][A-Za-z0-9_-]*)\[(?!\[|\(|")(.*?)\]\s*$/;
   const clickDirectiveRe = /^\s*click\s+[A-Za-z0-9_-]+\s+/i;
+  const nestedDirectionRe = /^\s*direction\s+(?:TB|TD|BT|RL|LR)\s*$/i;
+  const invisibleLinkRe = /^\s*[A-Za-z0-9_-]+\s*~~~\s*[A-Za-z0-9_-]+\s*$/;
+  const isFlowchart = /^\s*(?:flowchart|graph)\b/i.test(text);
+  let subgraphDepth = 0;
   const fixedLines: string[] = [];
 
   for (const rawLine of text.split("\n")) {
@@ -75,7 +79,27 @@ export function sanitizeMermaidSyntax(raw: string): string {
       continue;
     }
     const line = rawLine.replace(/\u2192/g, "-->").replace(/\u2014|\u2013/g, "-");
-    const trimmed = line.trimStart();
+    const trimmed = line.trim();
+    if (isFlowchart) {
+      if (/^subgraph\b/i.test(trimmed)) {
+        subgraphDepth += 1;
+        fixedLines.push(line);
+        continue;
+      }
+      if (/^end\b/i.test(trimmed) && subgraphDepth > 0) {
+        subgraphDepth -= 1;
+        fixedLines.push(line);
+        continue;
+      }
+      // In Mermaid v11, nested `direction` inside subgraphs clips cross-subgraph arrows
+      // at the outer cluster border instead of connecting directly to target node boxes.
+      if (subgraphDepth > 0 && nestedDirectionRe.test(trimmed)) {
+        continue;
+      }
+      if (invisibleLinkRe.test(trimmed)) {
+        continue;
+      }
+    }
     if (
       trimmed.startsWith("classDef ") ||
       trimmed.startsWith("class ") ||

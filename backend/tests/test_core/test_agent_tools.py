@@ -176,5 +176,10 @@ def test_build_architecture_mermaid_gitdiagram_style():
     assert '-->|"routes to"|' in mermaid
     assert '-->|"renders"|' in mermaid
     assert "classDef frontend" in mermaid
+    assert "classDef ui" in mermaid
     assert "classDef datastore" in mermaid
     assert "subgraph SG_0" in mermaid
+    # Mermaid v11 clips cross-subgraph edges to outer cluster borders when nested direction is set
+    assert "direction TB" not in mermaid
+    assert "direction LR" not in mermaid
+    assert "~~~" not in mermaid

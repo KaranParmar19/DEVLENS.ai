@@ -2213,7 +2213,7 @@ def _humanize_component_role(file_path: str) -> str:
     # Split camelCase / PascalCase / snake_case / kebab-case cleanly
     words = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", stem)
     words = re.sub(r"[_.-]+", " ", words).strip()
-    acronyms = {"api": "API", "ui": "UI", "db": "DB", "ws": "WS", "ast": "AST", "rag": "RAG", "llm": "LLM", "jwt": "JWT", "auth": "Auth", "apm": "APM", "cli": "CLI", "sdk": "SDK"}
+    acronyms = {"api": "API", "ui": "UI", "db": "DB", "ws": "WS", "ast": "AST", "rag": "RAG", "llm": "LLM", "jwt": "JWT", "auth": "Auth", "apm": "APM", "cli": "CLI", "sdk": "SDK", "seo": "SEO", "http": "HTTP", "sql": "SQL"}
     formatted = " ".join(acronyms.get(w.lower(), w.capitalize()) for w in words.split())
     if not formatted:
         return _sanitize_mermaid_label(base)
@@ -2231,21 +2231,33 @@ def _classify_architecture_layer(file_path: str) -> tuple[str, str, str]:
     ext = PurePosixPath(base).suffix
 
     is_frontend_ext = ext in {".jsx", ".tsx", ".vue", ".svelte"}
-    is_frontend_dir = any(seg in {"client", "frontend", "web", "dashboard", "ui", "pages", "views", "components", "hooks", "context", "contexts", "routes"} for seg in parts[:-1])
+    is_frontend_dir = any(
+        seg in {"client", "frontend", "web", "dashboard", "ui", "pages", "views", "components", "hooks", "context", "contexts", "routes", "data", "sections", "layouts"}
+        for seg in parts[:-1]
+    )
     is_backend_dir = any(seg in {"backend", "server", "api", "collector", "worker", "workers", "tasks", "controllers", "routers", "middleware", "services", "models", "schemas", "db", "database", "rag", "agent", "core"} for seg in parts[:-1])
 
     # Explicit backend signals take precedence when paths contain backend/server/collector/api
     if is_backend_dir and not is_frontend_ext:
         if any(seg in {"models", "schemas", "db", "database", "rag", "vector", "tasks", "worker", "workers", "agent", "core"} for seg in parts[:-1]) or any(
-            kw in base for kw in ("model", "schema", "db", "database", "store", "worker", "task", "agent", "graph", "embed", "chunk", "ingest", "seed", "queue")
+            kw in base for kw in ("model", "schema", "db", "database", "store", "worker", "task", "agent", "graph", "embed", "chunk", "ingest", "seed", "queue", "storage")
         ):
             return ("core_data", "Core Logic and Data Layer", "core")
         return ("backend_api", "Backend API and Services", "backend")
 
     if is_frontend_ext or is_frontend_dir or (parts and parts[0] == "src" and ext in {".ts", ".tsx", ".js", ".jsx"}):
-        if any(kw in norm for kw in ("auth", "login", "signup", "app.", "router", "layout", "home", "landing", "dashboard", "nav", "toast", "provider", "context", "lib/", "api.")):
+        is_page_dir = any(seg in {"pages", "views", "routes", "screens"} for seg in parts[:-1])
+        is_component_dir = any(
+            seg in {"components", "widgets", "sections", "data", "utils", "hooks", "context", "contexts"}
+            for seg in parts[:-1]
+        )
+        if re.fullmatch(r"(main|app|__root|root|_app|_document|layout|router)\.(jsx|tsx|js|ts)", base) or (
+            re.fullmatch(r"index\.(jsx|tsx|js|ts)", base) and not is_page_dir and not is_component_dir
+        ):
             return ("frontend_shell", "Frontend Shell and Routing", "frontend")
-        return ("feature_ui", "Interactive Workspace UI", "feature")
+        if is_page_dir or re.search(r"(page|home|landing|dashboard|room|login|signup|study)\.(jsx|tsx|js|ts)$", base):
+            return ("pages_views", "Pages and Views", "feature")
+        return ("feature_ui", "Components, State and Data", "ui")
 
     if len(parts) >= 2:
         top = parts[0]
@@ -2336,6 +2348,7 @@ def _append_gitdiagram_styles(
     lines.append("    classDef actor fill:#e0e7ff,stroke:#6366f1,color:#1e1b4b,stroke-width:1.5px")
     lines.append("    classDef frontend fill:#f4f8ff,stroke:#93c5fd,color:#0f172a,stroke-width:1.25px")
     lines.append("    classDef feature fill:#fffaf5,stroke:#fdba74,color:#0f172a,stroke-width:1.25px")
+    lines.append("    classDef ui fill:#fdf4ff,stroke:#e879f9,color:#0f172a,stroke-width:1.25px")
     lines.append("    classDef backend fill:#f0fdf7,stroke:#6ee7b7,color:#0f172a,stroke-width:1.25px")
     lines.append("    classDef core fill:#faf7ff,stroke:#c4b5fd,color:#0f172a,stroke-width:1.25px")
     lines.append("    classDef datastore fill:#fffbeb,stroke:#f59e0b,color:#78350f,stroke-width:1.25px")
@@ -2347,7 +2360,8 @@ def _append_gitdiagram_styles(
 
     sg_palette = {
         "frontend_shell": "fill:#e0ecff,stroke:#93c5fd,stroke-width:1.25px,color:#1e40af",
-        "feature_ui": "fill:#ffedd5,stroke:#fdba74,stroke-width:1.25px,color:#9a3412",
+        "pages_views": "fill:#ffedd5,stroke:#fdba74,stroke-width:1.25px,color:#9a3412",
+        "feature_ui": "fill:#fae8ff,stroke:#e879f9,stroke-width:1.25px,color:#86198f",
         "backend_api": "fill:#d1fae5,stroke:#6ee7b7,stroke-width:1.25px,color:#065f46",
         "core_data": "fill:#ede9fe,stroke:#c4b5fd,stroke-width:1.25px,color:#5b21b6",
         "external": "fill:#fef9c3,stroke:#fde047,stroke-width:1.25px,color:#854d0e",
@@ -2394,6 +2408,7 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
         "actor": [],
         "frontend": [],
         "feature": [],
+        "ui": [],
         "backend": [],
         "core": [],
         "datastore": [],
@@ -2415,7 +2430,7 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
 
         selected: list[str] = []
         selected_set: set[str] = set()
-        max_nodes = 20
+        max_nodes = 26
 
         def _add_node(p: str) -> None:
             if p not in selected_set and len(selected) < max_nodes:
@@ -2473,7 +2488,7 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
         active_edges = [
             (src, dst) for src, dst in all_edges
             if src in selected_set and dst in selected_set
-        ][:30]
+        ][:42]
 
         if active_edges:
             connected_nodes: list[str] = []
@@ -2510,8 +2525,10 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
                 node_layer[p] = layer_info
                 class_members[layer_info[2]].append(nid)
 
-            # Group into architectural subgraphs stacked strictly top-to-bottom vertically
-            layer_order = ["frontend_shell", "feature_ui", "backend_api", "core_data", "core_root"]
+            # Group into architectural subgraphs inheriting parent flowchart TD.
+            # Never emit nested `direction` directives or `~~~` tier links inside subgraphs:
+            # in Mermaid v11, nested `direction` clips cross-subgraph arrows at the outer cluster border.
+            layer_order = ["frontend_shell", "pages_views", "feature_ui", "backend_api", "core_data", "core_root"]
             grouped: dict[str, tuple[str, list[str]]] = {}
             for p in connected_nodes:
                 l_key, l_title, _ = node_layer[p]
@@ -2523,31 +2540,20 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
                 k for k in grouped if k not in layer_order
             ]
 
-            tier_top_nodes: list[str] = []
-            tier_bottom_nodes: list[str] = []
-
             for g_idx, g_key in enumerate(ordered_keys):
                 g_title, g_paths = grouped[g_key]
                 sg_id = f"SG_{g_idx}"
                 subgraph_ids.append((sg_id, g_key))
                 safe_title = _sanitize_mermaid_label(g_title)
                 lines.append(f'    subgraph {sg_id}["{safe_title}"]')
-                lines.append("        direction TB")
                 for p in g_paths:
                     lines.append(f'        {node_ids[p]}["{node_labels[p]}"]')
                 lines.append("    end")
-
-                # Pick top-most (entry/highest out-degree) and bottom-most (leaf/highest in-degree) nodes for vertical tier spine
-                top_sorted = sorted(g_paths, key=lambda x: (-out_deg.get(x, 0), in_deg.get(x, 0)))
-                bot_sorted = sorted(g_paths, key=lambda x: (out_deg.get(x, 0), -in_deg.get(x, 0)))
-                tier_top_nodes.append(node_ids[top_sorted[0]])
-                tier_bottom_nodes.append(node_ids[bot_sorted[0]])
 
             if external_services:
                 ext_sg_id = f"SG_{len(ordered_keys)}"
                 subgraph_ids.append((ext_sg_id, "external"))
                 lines.append(f'    subgraph {ext_sg_id}["External Services and Storage"]')
-                lines.append("        direction LR")
                 for svc_id, svc_label, svc_cls in external_services:
                     if svc_cls == "datastore":
                         lines.append(f'        {svc_id}[("{svc_label}")]')
@@ -2558,7 +2564,7 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
 
             # Connect User -> primary entry root at the top of the vertical stack
             ep_path_set = {str(ep["path"]) for ep in entry_points}
-            frontend_nodes = [p for p in connected_nodes if node_layer[p][2] in ("frontend", "feature")]
+            frontend_nodes = [p for p in connected_nodes if node_layer[p][2] in ("frontend", "feature", "ui")]
             backend_nodes = [p for p in connected_nodes if node_layer[p][0] == "backend_api"]
             core_nodes = [p for p in connected_nodes if node_layer[p][0] == "core_data"]
 
@@ -2568,27 +2574,25 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
             ]
             root_candidates.sort(
                 key=lambda p: (
-                    0 if node_layer[p][0] == "frontend_shell" else (1 if node_layer[p][0] == "backend_api" else 2),
+                    0 if node_layer[p][0] == "frontend_shell" else (1 if node_layer[p][0] == "pages_views" else (2 if node_layer[p][0] == "backend_api" else 3)),
+                    0 if re.search(r"(^|/)(main|index)\.(jsx|tsx|js|ts)$", p, re.I) else (1 if re.search(r"(^|/)(app|__root|router)\.(jsx|tsx|js|ts)$", p, re.I) else 2),
                     -out_deg.get(p, 0),
                 )
             )
             if frontend_nodes:
-                fe_roots = [p for p in root_candidates if node_layer[p][2] in ("frontend", "feature")] or frontend_nodes[:1]
+                shell_nodes = [p for p in frontend_nodes if node_layer[p][0] == "frontend_shell"]
+                fe_roots = [p for p in root_candidates if node_layer[p][2] in ("frontend", "feature", "ui")] or shell_nodes or frontend_nodes[:1]
                 lines.append(f'    USER -.->|"opens"| {node_ids[fe_roots[0]]}')
             else:
                 for rp in (root_candidates or connected_nodes[:1])[:1]:
                     lines.append(f'    USER -.->|"calls"| {node_ids[rp]}')
-
-            # Enforce strict vertical stacking across every architectural tier (prevents side-by-side horizontal sprawl)
-            for t_idx in range(len(tier_bottom_nodes) - 1):
-                lines.append(f"    {tier_bottom_nodes[t_idx]} ~~~ {tier_top_nodes[t_idx + 1]}")
 
             # Verified AST import edges with semantic verbs
             has_fe_to_be_edge = False
             for src, dst in active_edges:
                 verb = _infer_semantic_edge_verb(src, dst)
                 lines.append(f'    {node_ids[src]} -->|"{verb}"| {node_ids[dst]}')
-                if node_layer[src][2] in ("frontend", "feature") and node_layer[dst][2] in ("backend", "core"):
+                if node_layer[src][2] in ("frontend", "feature", "ui") and node_layer[dst][2] in ("backend", "core"):
                     has_fe_to_be_edge = True
 
             # Bridge frontend -> backend vertically across the HTTP/WS boundary from the lowest frontend layer

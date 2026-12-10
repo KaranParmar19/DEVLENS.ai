@@ -185,19 +185,22 @@ Clients manage OAuth2 refresh and caching in [[src/client.py]].
   });
 
   it("repairs unquoted bracket labels and unicode arrows in LLM Mermaid syntax", () => {
-    const broken = `flowchart TD\r\n    USER(("User"))\r\n    FE[Frontend Shell<br/>[src/routes/]]\r\n    API[Backend API<br/>[backend/app/main.py]]\r\n    USER →|"opens"| FE\r\n    FE →|"calls"| API\r\n    click FE "https://github.com/org/repo/blob/main/src/routes/"`;
+    const broken = `flowchart TD\r\n    USER(("User"))\r\n    subgraph SG_0["Frontend Shell"]\r\n        direction TB\r\n        FE[Frontend Shell<br/>[src/routes/]]\r\n    end\r\n    API[Backend API<br/>[backend/app/main.py]]\r\n    FE ~~~ API\r\n    USER →|"opens"| FE\r\n    FE →|"calls"| API\r\n    click FE "https://github.com/org/repo/blob/main/src/routes/"`;
     const fixed = sanitizeMermaidSyntax(broken);
     expect(fixed).toContain('FE["Frontend Shell<br/>[src/routes/]"]');
     expect(fixed).toContain('API["Backend API<br/>[backend/app/main.py]"]');
     expect(fixed).toContain('USER -->|"opens"| FE');
     expect(fixed).not.toContain("→");
     expect(fixed).not.toContain("click FE");
+    expect(fixed).not.toContain("direction TB");
+    expect(fixed).not.toContain("~~~");
     expect(fixed).not.toContain("\r");
   });
 
-  it("builds a complete vertical GitDiagram and replaces sparse LLM stubs when graphData is rich", () => {
+  it("builds a complete vertical GitDiagram without border-clipping subgraph directions and replaces sparse LLM stubs", () => {
     const richGraph = {
       nodes: [
+        { id: "n0", label: "main.tsx", path: "src/main.tsx", is_entry: true },
         { id: "n1", label: "dashboard.tsx", path: "src/routes/dashboard.tsx", is_entry: true },
         { id: "n2", label: "api.ts", path: "src/lib/api.ts" },
         { id: "n3", label: "studio-workspace.tsx", path: "src/components/studio/studio-workspace.tsx" },
@@ -209,6 +212,7 @@ Clients manage OAuth2 refresh and caching in [[src/client.py]].
         { id: "n9", label: "vector_store.py", path: "backend/app/rag/vector_store.py" },
       ],
       edges: [
+        ["n0", "n1"],
         ["n1", "n2"],
         ["n1", "n3"],
         ["n3", "n4"],
@@ -222,17 +226,20 @@ Clients manage OAuth2 refresh and caching in [[src/client.py]].
     const vertical = buildCompleteVerticalGitDiagram(richGraph);
     expect(vertical).toBeTruthy();
     expect(vertical).toContain("flowchart TD");
-    expect(vertical).toContain("direction TB");
-    expect(vertical).toContain("~~~");
+    expect(vertical).not.toContain("direction TB");
+    expect(vertical).not.toContain("direction LR");
+    expect(vertical).not.toContain("~~~");
     expect(vertical).toContain('subgraph SG_0["Frontend Shell and Routing"]');
-    expect(vertical).toContain('subgraph SG_1["Interactive Workspace UI"]');
-    expect(vertical).toContain('subgraph SG_2["Backend API and Services"]');
-    expect(vertical).toContain('subgraph SG_3["Core Logic and Data Layer"]');
+    expect(vertical).toContain('subgraph SG_1["Pages and Views"]');
+    expect(vertical).toContain('subgraph SG_2["Components, State and Data"]');
+    expect(vertical).toContain('subgraph SG_3["Backend API and Services"]');
+    expect(vertical).toContain('subgraph SG_4["Core Logic and Data Layer"]');
 
     const sparseStubMd = `## 1. Overview\n\`\`\`mermaid\nflowchart TD\n    USER(("User"))\n    FE[Shell<br/>[src/]]\n    API[API<br/>[main.py]]\n    USER --> FE\n    FE --> API\n\`\`\``;
     const upgraded = extractPrimaryMermaidDiagram(sparseStubMd, richGraph);
-    expect(upgraded).toContain("direction TB");
-    expect(upgraded).toContain("~~~");
+    expect(upgraded).toContain('subgraph SG_0["Frontend Shell and Routing"]');
+    expect(upgraded).not.toContain("direction TB");
+    expect(upgraded).not.toContain("~~~");
   });
 
   it("parses Mermaid v11 edge data-ids including underscore node IDs for hover route highlighting", () => {
