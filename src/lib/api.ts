@@ -242,6 +242,15 @@ export const api = {
     }
   },
 
+  // GitDiagram / AST Architecture Diagram pipeline
+  getSessionDiagram: (sessionId: string) =>
+    apiFetch<{
+      mermaid: string;
+      source: "gitdiagram" | "devlens_ast";
+      repo: string;
+      external_url: string;
+    }>(`/api/v1/sessions/${sessionId}/diagram`),
+
   // Commits & Architectural Drift
   getCommits: (sessionId: string) =>
     apiFetch<{

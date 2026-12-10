@@ -12,6 +12,11 @@ interface ArchitectureCanvasProps {
   sessionId?: string;
   repoLabel?: string;
   onboardingMarkdown?: string;
+  pipelineDiagram?: {
+    mermaid: string;
+    source: "gitdiagram" | "devlens_ast";
+    externalUrl: string;
+  } | null;
   preferredLayoutMode?: "lanes" | "radial" | "diagram";
   preferredLayoutNonce?: number;
   activeFile?: string | null;
@@ -25,6 +30,7 @@ export function ArchitectureCanvas({
   sessionId,
   repoLabel = "Repository",
   onboardingMarkdown,
+  pipelineDiagram = null,
   preferredLayoutMode,
   preferredLayoutNonce,
   activeFile,
@@ -57,14 +63,23 @@ export function ArchitectureCanvas({
   const nodes: GraphNode[] = useMemo(() => graphData?.nodes ?? [], [graphData]);
   const edges: [string, string][] = useMemo(() => graphData?.edges ?? [], [graphData]);
 
-  const diagramCode = useMemo(
-    () => extractPrimaryMermaidDiagram(onboardingMarkdown, graphData),
-    [onboardingMarkdown, graphData],
-  );
   const fallbackDiagramCode = useMemo(
     () => buildCompleteVerticalGitDiagram(graphData),
     [graphData],
   );
+  const diagramCode = useMemo(() => {
+    if (pipelineDiagram?.source === "gitdiagram" && pipelineDiagram.mermaid) {
+      return pipelineDiagram.mermaid;
+    }
+    return extractPrimaryMermaidDiagram(onboardingMarkdown, graphData);
+  }, [pipelineDiagram, onboardingMarkdown, graphData]);
+  const externalDiagramUrl = useMemo(() => {
+    if (pipelineDiagram?.externalUrl) return pipelineDiagram.externalUrl;
+    const cleanSlug = repoLabel.trim().replace(/^\/+|\/+$/g, "");
+    return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleanSlug)
+      ? `https://gitdiagram.com/${cleanSlug}`
+      : null;
+  }, [pipelineDiagram, repoLabel]);
   const knownFilesList = useMemo(
     () => nodes.map((n) => n.path).filter((p): p is string => Boolean(p)),
     [nodes],
@@ -898,6 +913,8 @@ export function ArchitectureCanvas({
               chart={diagramCode}
               fallbackChart={fallbackDiagramCode}
               title={`${repoLabel} Architecture`}
+              sourceLabel={pipelineDiagram?.source === "gitdiagram" ? "GitDiagram" : null}
+              externalDiagramUrl={externalDiagramUrl}
               theme={theme}
               fullCanvas
               onSelectFile={handleSelectDiagramFile}

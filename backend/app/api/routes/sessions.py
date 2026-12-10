@@ -169,6 +169,63 @@ async def get_onboarding_doc(
     return {"markdown": doc, "structured": structured, "repo": repo.full_name}
 
 
+@router.get("/{session_id}/diagram")
+async def get_session_diagram(
+    session_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    _: str = Depends(require_api_key),
+):
+    """
+    Fetch the best available GitDiagram-style Mermaid architecture diagram for a session.
+    Tries GitDiagram's public pipeline first (for public repos indexed on gitdiagram.com),
+    then falls back cleanly to DevLens AI's AST-grounded vertical generator.
+    """
+    from app.core.gitdiagram_client import fetch_gitdiagram_mermaid
+    from app.core.facts_extractor import build_architecture_mermaid
+
+    result = await db.execute(select(Session).where(Session.id == session_id))
+    session = result.scalar_one_or_none()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    result = await db.execute(select(Repository).where(Repository.id == session.repo_id))
+    repo = result.scalar_one_or_none()
+    if not repo:
+        raise HTTPException(status_code=404, detail="Repository not found.")
+
+    external_url = f"https://gitdiagram.com/{repo.full_name}"
+    gitdiagram_mermaid = await fetch_gitdiagram_mermaid(repo.full_name)
+    if gitdiagram_mermaid:
+        return {
+            "mermaid": gitdiagram_mermaid,
+            "source": "gitdiagram",
+            "repo": repo.full_name,
+            "external_url": external_url,
+        }
+
+    # Fallback to DevLens AI's AST-grounded vertical generator
+    nodes = (repo.graph_cache or {}).get("nodes", []) or []
+    entry_points = [{"path": n.get("path")} for n in nodes if n.get("is_entry") and n.get("path")]
+    high_risk = sorted(
+        [n for n in nodes if n.get("path")],
+        key=lambda n: -(int(n.get("coupling") or 0) + int(n.get("complexity") or 0)),
+    )[:6]
+    facts_stub = {
+        "repo_name": repo.name,
+        "entry_points": entry_points,
+        "high_risk_files": [{"path": n.get("path")} for n in high_risk],
+        "manifest": {"dependencies": []},
+        "folder_breakdown": [],
+    }
+    ast_mermaid = build_architecture_mermaid(facts_stub, repo.graph_cache)
+    return {
+        "mermaid": ast_mermaid,
+        "source": "devlens_ast",
+        "repo": repo.full_name,
+        "external_url": external_url,
+    }
+
+
 # ── File Detail & AST Symbol Inspection ───────────────────────────────────
 
 @router.get("/{session_id}/file", response_model=FileDetailResponse)

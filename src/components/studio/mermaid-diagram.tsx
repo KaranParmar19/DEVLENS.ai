@@ -5,6 +5,10 @@ interface MermaidDiagramCardProps {
   /** Optional verified fallback Mermaid chart rendered automatically if `chart` fails to parse. */
   fallbackChart?: string | null;
   title?: string;
+  /** Optional source attribution badge (e.g. "GitDiagram" when fetched via GitDiagram pipeline). */
+  sourceLabel?: string | null;
+  /** Optional link to view or generate the repo directly on gitdiagram.com. */
+  externalDiagramUrl?: string | null;
   theme?: "dark" | "light";
   compact?: boolean;
   /** Renders as a full-bleed interactive canvas stage (used in the main Studio "Diagram" view). */
@@ -160,6 +164,8 @@ export function MermaidDiagramCard({
   chart,
   fallbackChart = null,
   title = "System Architecture",
+  sourceLabel = null,
+  externalDiagramUrl = null,
   theme = "light",
   compact = false,
   fullCanvas = false,
@@ -387,20 +393,32 @@ export function MermaidDiagramCard({
         r.setAttribute("rx", "9");
         r.setAttribute("ry", "9");
       });
-      container.querySelectorAll<HTMLElement>(".nodeLabel p, .nodeLabel span").forEach((el) => {
-        if (el.dataset.devlensFormatted) return;
-        const html = el.innerHTML;
+      container.querySelectorAll<HTMLElement>(".nodeLabel").forEach((labelRoot) => {
+        if (labelRoot.dataset.devlensFormatted) return;
+        const targetEl = labelRoot.querySelector<HTMLElement>("p") ?? labelRoot;
+        const html = targetEl.innerHTML;
         if (html.includes("<br")) {
           const parts = html.split(/<br\s*\/?>/i);
           if (parts.length >= 2) {
-            const titleText = parts[0].trim();
+            const titleText = parts[0].replace(/<[^>]+>/g, "").trim();
             const fileText = parts
               .slice(1)
               .join(" ")
+              .replace(/<[^>]+>/g, "")
               .trim()
               .replace(/^\[(.*)\]$/, "$1");
-            el.innerHTML = `<span class="devlens-node-title">${titleText}</span><br/><span class="devlens-node-file">${fileText}</span>`;
-            el.dataset.devlensFormatted = "1";
+            const normTitle = titleText.toLowerCase().replace(/[^a-z0-9]/g, "");
+            const fileBase = fileText.split("/").pop() || fileText;
+            const fileStem = fileBase.replace(/\.[^.]+$/, "");
+            const normStem = fileStem.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+            // Avoid repeating the same name twice (e.g. "Seo" + "SEO.jsx" or "Admin Page" + "AdminPage.jsx")
+            if (normTitle && normStem && normTitle === normStem) {
+              targetEl.innerHTML = `<span class="devlens-node-title">${fileText}</span>`;
+            } else {
+              targetEl.innerHTML = `<span class="devlens-node-title">${titleText}</span><br/><span class="devlens-node-file">${fileText}</span>`;
+            }
+            labelRoot.dataset.devlensFormatted = "1";
           }
         }
       });
@@ -486,19 +504,37 @@ export function MermaidDiagramCard({
         });
       });
 
+      const activeRouteColor = isLight ? "#7c3aed" : "#a78bfa";
+      const activeLabelColor = isLight ? "#5b21b6" : "#ddd6fe";
+
       const clearHoverHighlight = () => {
         svgEl.classList.remove("devlens-has-hover");
         nodes.forEach((n) => {
           n.classList.remove("devlens-node-hovered", "devlens-node-neighbor");
+          n.style.removeProperty("opacity");
+          n.querySelectorAll<SVGElement>("rect, circle, path.basic").forEach((shape) => {
+            shape.style.removeProperty("stroke");
+            shape.style.removeProperty("stroke-width");
+          });
         });
         edgeEntries.forEach(({ pathEl, labelEl, origMarkerEnd }) => {
           pathEl.classList.remove("devlens-edge-active");
+          pathEl.style.removeProperty("stroke");
+          pathEl.style.removeProperty("stroke-width");
+          pathEl.style.removeProperty("opacity");
           if (origMarkerEnd) {
             pathEl.setAttribute("marker-end", origMarkerEnd);
           } else {
             pathEl.removeAttribute("marker-end");
           }
-          labelEl?.classList.remove("devlens-edge-label-active");
+          if (labelEl) {
+            labelEl.classList.remove("devlens-edge-label-active");
+            labelEl.style.removeProperty("opacity");
+            labelEl.querySelectorAll<HTMLElement>("span, p").forEach((t) => {
+              t.style.removeProperty("color");
+              t.style.removeProperty("font-weight");
+            });
+          }
         });
         setHoveredNode(null);
       };
@@ -509,19 +545,49 @@ export function MermaidDiagramCard({
         if (!activeEl) return;
 
         svgEl.classList.add("devlens-has-hover");
+
+        // Dim all nodes first via inline !important so Mermaid scoped #id styles cannot override
+        nodes.forEach((n) => {
+          n.style.setProperty("opacity", "0.35", "important");
+        });
+
         activeEl.classList.add("devlens-node-hovered");
+        activeEl.style.setProperty("opacity", "1", "important");
+        activeEl.querySelectorAll<SVGElement>("rect, circle, path.basic").forEach((shape) => {
+          shape.style.setProperty("stroke", activeRouteColor, "important");
+          shape.style.setProperty("stroke-width", "2.25px", "important");
+        });
 
         let connCount = 0;
         edgeEntries.forEach(({ pathEl, labelEl, src, dst }) => {
           if (src === activeId || dst === activeId) {
             connCount += 1;
             pathEl.classList.add("devlens-edge-active");
+            pathEl.style.setProperty("stroke", activeRouteColor, "important");
+            pathEl.style.setProperty("stroke-width", "2.75px", "important");
+            pathEl.style.setProperty("opacity", "1", "important");
             if (pathEl.dataset.origMarkerEnd) {
               pathEl.setAttribute("marker-end", `url(#${activeMarkerId})`);
             }
-            labelEl?.classList.add("devlens-edge-label-active");
+            if (labelEl) {
+              labelEl.classList.add("devlens-edge-label-active");
+              labelEl.style.setProperty("opacity", "1", "important");
+              labelEl.querySelectorAll<HTMLElement>("span, p").forEach((t) => {
+                t.style.setProperty("color", activeLabelColor, "important");
+                t.style.setProperty("font-weight", "600", "important");
+              });
+            }
             const otherId = src === activeId ? dst : src;
-            nodeElById.get(otherId)?.classList.add("devlens-node-neighbor");
+            const otherEl = nodeElById.get(otherId);
+            if (otherEl) {
+              otherEl.classList.add("devlens-node-neighbor");
+              otherEl.style.setProperty("opacity", "1", "important");
+            }
+          } else {
+            pathEl.style.setProperty("opacity", "0.16", "important");
+            if (labelEl) {
+              labelEl.style.setProperty("opacity", "0.18", "important");
+            }
           }
         });
 
@@ -1331,6 +1397,28 @@ export function MermaidDiagramCard({
               >
                 {copied ? "Copied" : "Copy"}
               </button>
+              {externalDiagramUrl && (
+                <a
+                  href={externalDiagramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={
+                    sourceLabel === "GitDiagram"
+                      ? "Diagram loaded from GitDiagram. Open on gitdiagram.com"
+                      : "Open or generate on gitdiagram.com"
+                  }
+                  style={{
+                    ...inlineBtnStyle(
+                      sourceLabel === "GitDiagram" ? (isLight ? "#f5f3ff" : "rgba(124,58,237,0.22)") : controlBg,
+                      sourceLabel === "GitDiagram" ? (isLight ? "#c4b5fd" : "rgba(167,139,250,0.45)") : borderColor,
+                      sourceLabel === "GitDiagram" ? (isLight ? "#5b21b6" : "#ddd6fe") : primaryText,
+                    ),
+                    textDecoration: "none",
+                  }}
+                >
+                  {sourceLabel === "GitDiagram" ? "GitDiagram ✓ ↗" : "GitDiagram ↗"}
+                </a>
+              )}
             </div>
           </>
         )}

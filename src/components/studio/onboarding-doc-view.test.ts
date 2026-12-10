@@ -239,10 +239,21 @@ Clients manage OAuth2 refresh and caching in [[src/client.py]].
   });
 
   it("parses Mermaid v11 edge data-ids including underscore node IDs for hover route highlighting", () => {
-    const ids = new Set(["USER", "N0", "N14", "DB_MONGO", "CACHE_REDIS"]);
+    const ids = new Set([
+      "USER",
+      "N0",
+      "N14",
+      "DB_MONGO",
+      "CACHE_REDIS",
+      "node_app_router",
+      "node_home_landing",
+    ]);
     expect(parseMermaidEdgeEndpoints("L_USER_N0_0", ids)).toEqual(["USER", "N0"]);
     expect(parseMermaidEdgeEndpoints("L_N14_DB_MONGO_0", ids)).toEqual(["N14", "DB_MONGO"]);
     expect(parseMermaidEdgeEndpoints("L_CACHE_REDIS_N0_2", ids)).toEqual(["CACHE_REDIS", "N0"]);
+    expect(
+      parseMermaidEdgeEndpoints("L_node_app_router_node_home_landing_0", ids),
+    ).toEqual(["node_app_router", "node_home_landing"]);
     expect(parseMermaidEdgeEndpoints("L_UNKNOWN_N0_0", ids)).toBeNull();
   });
 });

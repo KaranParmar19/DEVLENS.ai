@@ -138,6 +138,11 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
   const [onboardingDoc, setOnboardingDoc] = useState<string | undefined>(undefined);
   const [onboardingLoading, setOnboardingLoading] = useState(false);
   const [onboardingError, setOnboardingError] = useState<string | null>(null);
+  const [pipelineDiagram, setPipelineDiagram] = useState<{
+    mermaid: string;
+    source: "gitdiagram" | "devlens_ast";
+    externalUrl: string;
+  } | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -259,6 +264,30 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
         setOnboardingLoading(false);
       });
   }, [analysisState.sessionId, sessionId]);
+
+  // Auto-fetch GitDiagram pipeline diagram (prefers GitDiagram for public repos, falls back to DevLens AST)
+  useEffect(() => {
+    const sid = analysisState.sessionId ?? sessionId;
+    if (!sid || !isRepoReady) return;
+    let cancelled = false;
+    api
+      .getSessionDiagram(sid)
+      .then((res) => {
+        if (!cancelled && res?.mermaid) {
+          setPipelineDiagram({
+            mermaid: res.mermaid,
+            source: res.source,
+            externalUrl: res.external_url,
+          });
+        }
+      })
+      .catch(() => {
+        // Non-fatal: client AST diagram remains active
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [analysisState.sessionId, sessionId, isRepoReady]);
 
   // Auto-fetch onboarding doc as soon as repository indexing is ready
   useEffect(() => {
@@ -580,6 +609,7 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
                   sessionId={analysisState.sessionId ?? sessionId}
                   repoLabel={repoLabel}
                   onboardingMarkdown={onboardingDoc}
+                  pipelineDiagram={pipelineDiagram}
                   preferredLayoutMode={canvasLayoutRequest.mode}
                   preferredLayoutNonce={canvasLayoutRequest.nonce}
                   activeFile={activeFile}
@@ -621,6 +651,7 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
                 <OnboardingDocView
                   repoLabel={repoLabel}
                   markdownContent={onboardingDoc}
+                  pipelineDiagram={pipelineDiagram}
                   graphData={analysisState.graphData}
                   isLoading={onboardingLoading}
                   isAnalyzingRepo={!isRepoReady}

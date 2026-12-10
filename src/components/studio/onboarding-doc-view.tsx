@@ -5,6 +5,11 @@ import { MermaidDiagramCard } from "./mermaid-diagram";
 export interface OnboardingDocViewProps {
   repoLabel: string;
   markdownContent?: string;
+  pipelineDiagram?: {
+    mermaid: string;
+    source: "gitdiagram" | "devlens_ast";
+    externalUrl: string;
+  } | null;
   graphData?: GraphData | null;
   onSelectFile?: (path: string) => void;
   onAskCopilot?: (prompt: string) => void;
@@ -1303,6 +1308,7 @@ function RealtimeDocGenerationLoader({
 export function OnboardingDocView({
   repoLabel,
   markdownContent,
+  pipelineDiagram = null,
   graphData,
   onSelectFile,
   onAskCopilot,
@@ -2853,17 +2859,28 @@ export function OnboardingDocView({
                   {(() => {
                     const verticalFallback = buildCompleteVerticalGitDiagram(graphData);
                     const heroChart =
-                      !isRichLayeredMermaid(heroSplit.mermaidCode) &&
-                      (graphData?.edges?.length ?? 0) >= 6 &&
-                      verticalFallback
-                        ? verticalFallback
-                        : heroSplit.mermaidCode;
+                      pipelineDiagram?.source === "gitdiagram" && pipelineDiagram.mermaid
+                        ? pipelineDiagram.mermaid
+                        : !isRichLayeredMermaid(heroSplit.mermaidCode) &&
+                            (graphData?.edges?.length ?? 0) >= 6 &&
+                            verticalFallback
+                          ? verticalFallback
+                          : heroSplit.mermaidCode;
+                    const extUrl =
+                      pipelineDiagram?.externalUrl ||
+                      (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoLabel.trim())
+                        ? `https://gitdiagram.com/${repoLabel.trim()}`
+                        : null);
                     return (
                       <div className="devlens-wiki-hero-split">
                         <MermaidDiagramCard
                           chart={heroChart}
                           fallbackChart={verticalFallback}
                           title={`${repoLabel} Architecture`}
+                          sourceLabel={
+                            pipelineDiagram?.source === "gitdiagram" ? "GitDiagram" : null
+                          }
+                          externalDiagramUrl={extUrl}
                           theme={theme}
                           compact
                           onSelectFile={onSelectFile}
