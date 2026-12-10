@@ -5,8 +5,12 @@ interface MermaidDiagramCardProps {
   title?: string;
   theme?: "dark" | "light";
   compact?: boolean;
+  /** Renders as a full-bleed interactive canvas stage (used in the main Studio "Diagram" view). */
+  fullCanvas?: boolean;
   onSelectFile?: (path: string) => void;
   knownFiles?: string[];
+  /** Optional quick button inside inline docs to jump to the full main-screen Diagram canvas. */
+  onOpenOnCanvas?: () => void;
 }
 
 const FILE_TOKEN_RE = /([A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8})/g;
@@ -61,7 +65,6 @@ export function resolveDiagramFilePath(
       f.toLowerCase().endsWith(suffixTarget),
     );
     if (suffixMatches.length > 0) {
-      // Prefer shortest path when multiple files share a suffix
       suffixMatches.sort((a, b) => a.length - b.length);
       return suffixMatches[0];
     }
@@ -81,21 +84,33 @@ export function resolveDiagramFilePath(
 
 /**
  * Renders a GitDiagram-style interactive Mermaid architecture diagram with orthogonal
- * routing, clickable file nodes, drag-to-pan/zoom modal, Mermaid source view, and SVG/PNG export.
+ * routing, native scrolling, drag-to-pan, zoom controls, clickable file nodes,
+ * Mermaid source view, and SVG/PNG export. Supports both inline doc cards and full-canvas mode.
  */
 export function MermaidDiagramCard({
   chart,
   title = "System Architecture",
   theme = "light",
   compact = false,
+  fullCanvas = false,
   onSelectFile,
   knownFiles = [],
+  onOpenOnCanvas,
 }: MermaidDiagramCardProps) {
   const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const isLight = theme === "light";
 
   const [svgMarkup, setSvgMarkup] = useState<string | null>(null);
+  const [svgNaturalSize, setSvgNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
+
+  // Inline / full-canvas scroll + zoom state
+  const [inlineZoom, setInlineZoom] = useState<number>(1);
+  const [inlineFit, setInlineFit] = useState<boolean>(false);
+  const [inlineSource, setInlineSource] = useState<boolean>(false);
+  const [inlineDragging, setInlineDragging] = useState<boolean>(false);
+
+  // Fullscreen modal inspect state
   const [isZoomOpen, setIsZoomOpen] = useState(false);
   const [zoomScale, setZoomScale] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -104,14 +119,17 @@ export function MermaidDiagramCard({
   const [copied, setCopied] = useState(false);
   const [clickableCount, setClickableCount] = useState(0);
 
+  const inlineViewportRef = useRef<HTMLDivElement>(null);
   const inlineSvgRef = useRef<HTMLDivElement>(null);
   const modalSvgRef = useRef<HTMLDivElement>(null);
+  const inlineDragRef = useRef<{ x: number; y: number; scrollLeft: number; scrollTop: number } | null>(null);
   const dragOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const dragDistanceRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
     setSvgMarkup(null);
+    setSvgNaturalSize(null);
     setRenderError(null);
     setClickableCount(0);
 
@@ -129,12 +147,12 @@ export function MermaidDiagramCard({
           securityLevel: "strict",
           theme: isLight ? "base" : "dark",
           flowchart: {
-            useMaxWidth: true,
+            useMaxWidth: false,
             htmlLabels: true,
             curve: "stepAfter",
-            nodeSpacing: 38,
-            rankSpacing: 52,
-            padding: 15,
+            nodeSpacing: 42,
+            rankSpacing: 56,
+            padding: 16,
           },
           themeVariables: isLight
             ? {
@@ -184,6 +202,52 @@ export function MermaidDiagramCard({
     };
   }, [chart, isLight, reactId]);
 
+  // Measure rendered SVG natural viewBox size so inline scroll/zoom stays crisp and never squished
+  useEffect(() => {
+    if (!svgMarkup || inlineSource) return;
+    const svgEl = inlineSvgRef.current?.querySelector("svg");
+    if (!svgEl) return;
+
+    const vb = svgEl.viewBox?.baseVal;
+    const rawW = vb && vb.width > 0 ? vb.width : svgEl.getBoundingClientRect().width;
+    const rawH = vb && vb.height > 0 ? vb.height : svgEl.getBoundingClientRect().height;
+    if (rawW > 0 && rawH > 0) {
+      setSvgNaturalSize({ w: Math.round(rawW), h: Math.round(rawH) });
+    }
+  }, [svgMarkup, inlineSource]);
+
+  // Apply explicit pixel dimensions for scrollable mode vs 100% width for Fit mode
+  useEffect(() => {
+    if (!svgMarkup || inlineSource) return;
+    const svgEl = inlineSvgRef.current?.querySelector("svg");
+    if (!svgEl) return;
+
+    if (inlineFit) {
+      svgEl.style.width = "100%";
+      svgEl.style.maxWidth = "100%";
+      svgEl.style.height = "auto";
+    } else if (svgNaturalSize) {
+      const targetW = Math.max(360, Math.round(svgNaturalSize.w * inlineZoom));
+      const targetH = Math.max(220, Math.round(svgNaturalSize.h * inlineZoom));
+      svgEl.style.width = `${targetW}px`;
+      svgEl.style.maxWidth = "none";
+      svgEl.style.height = `${targetH}px`;
+    }
+  }, [svgMarkup, inlineSource, inlineFit, inlineZoom, svgNaturalSize]);
+
+  // Center the horizontal scrollbar on initial render when the diagram is wider than the viewport
+  useEffect(() => {
+    if (!svgNaturalSize || inlineFit || inlineSource) return;
+    const vp = inlineViewportRef.current;
+    if (!vp) return;
+    const raf = requestAnimationFrame(() => {
+      if (vp.scrollWidth > vp.clientWidth) {
+        vp.scrollLeft = Math.max(0, Math.round((vp.scrollWidth - vp.clientWidth) / 2));
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [svgNaturalSize, inlineFit, inlineSource]);
+
   // Enhance rendered Mermaid SVG nodes with click-to-open-file behavior
   const wireClickableNodes = useCallback(
     (container: HTMLDivElement | null, closeModalOnClick: boolean): number => {
@@ -203,7 +267,6 @@ export function MermaidDiagramCard({
         nodeEl.setAttribute("tabindex", "0");
         nodeEl.setAttribute("aria-label", `Open ${resolved}`);
 
-        // Add native SVG tooltip
         if (!nodeEl.querySelector("title")) {
           const titleEl = document.createElementNS("http://www.w3.org/2000/svg", "title");
           titleEl.textContent = `Open ${resolved}`;
@@ -232,10 +295,10 @@ export function MermaidDiagramCard({
   );
 
   useEffect(() => {
-    if (!svgMarkup) return;
+    if (!svgMarkup || inlineSource) return;
     const count = wireClickableNodes(inlineSvgRef.current, false);
     setClickableCount(count);
-  }, [svgMarkup, wireClickableNodes]);
+  }, [svgMarkup, inlineSource, wireClickableNodes]);
 
   useEffect(() => {
     if (!svgMarkup || !isZoomOpen || showSource) return;
@@ -260,16 +323,66 @@ export function MermaidDiagramCard({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isZoomOpen]);
 
+  // Inline viewport drag-to-scroll & Ctrl/Cmd+wheel zoom
+  const handleInlinePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (inlineSource || e.button !== 0) return;
+      const vp = inlineViewportRef.current;
+      if (!vp) return;
+      dragDistanceRef.current = 0;
+      inlineDragRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        scrollLeft: vp.scrollLeft,
+        scrollTop: vp.scrollTop,
+      };
+      setInlineDragging(true);
+    },
+    [inlineSource],
+  );
+
+  const handleInlinePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (!inlineDragRef.current) return;
+    const vp = inlineViewportRef.current;
+    if (!vp) return;
+    const dx = e.clientX - inlineDragRef.current.x;
+    const dy = e.clientY - inlineDragRef.current.y;
+    dragDistanceRef.current = Math.hypot(dx, dy);
+    if (dragDistanceRef.current > 3) {
+      vp.scrollLeft = inlineDragRef.current.scrollLeft - dx;
+      vp.scrollTop = inlineDragRef.current.scrollTop - dy;
+    }
+  }, []);
+
+  const handleInlinePointerUp = useCallback(() => {
+    inlineDragRef.current = null;
+    setInlineDragging(false);
+  }, []);
+
+  const handleInlineWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      if (inlineSource) return;
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        setInlineFit(false);
+        const delta = e.deltaY < 0 ? 0.15 : -0.15;
+        setInlineZoom((z) => Math.min(2.5, Math.max(0.45, Number((z + delta).toFixed(2)))));
+      }
+    },
+    [inlineSource],
+  );
+
   const handleCopySource = useCallback(() => {
     navigator.clipboard.writeText(chart);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   }, [chart]);
 
-  const slugTitle = title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "") || "architecture-diagram";
+  const slugTitle =
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "architecture-diagram";
 
   const handleDownloadSvg = useCallback(() => {
     if (!svgMarkup) return;
@@ -294,6 +407,8 @@ export function MermaidDiagramCard({
     const height = Math.max(500, Math.round(viewBox?.height || rect.height || 800));
     clone.setAttribute("width", String(width));
     clone.setAttribute("height", String(height));
+    clone.style.width = `${width}px`;
+    clone.style.height = `${height}px`;
     clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
 
     const serialized = new XMLSerializer().serializeToString(clone);
@@ -310,20 +425,18 @@ export function MermaidDiagramCard({
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.scale(scale, scale);
       ctx.drawImage(img, 0, 0, width, height);
-      const a = document.createElement("a");
-      a.download = `${slugTitle}.png`;
-      a.href = canvas.toDataURL("image/png");
-      a.click();
+      canvas.toBlob((blob) => {
+        if (!blob) return;
+        const pngUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = pngUrl;
+        a.download = `${slugTitle}.png`;
+        a.click();
+        URL.revokeObjectURL(pngUrl);
+      }, "image/png");
     };
     img.src = svgDataUrl;
   }, [isLight, slugTitle]);
-
-  const openModal = useCallback(() => {
-    setZoomScale(1);
-    setPan({ x: 0, y: 0 });
-    setShowSource(false);
-    setIsZoomOpen(true);
-  }, []);
 
   const handleModalPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -364,19 +477,17 @@ export function MermaidDiagramCard({
   );
 
   const surfaceBg = isLight ? "#fafafc" : "#111116";
+  const headerBg = isLight ? "#f4f4f7" : "#15151c";
   const borderColor = isLight ? "rgba(0, 0, 0, 0.12)" : "rgba(255, 255, 255, 0.13)";
   const mutedText = isLight ? "#52525b" : "#a1a1aa";
   const primaryText = isLight ? "#09090b" : "#f4f4f5";
   const controlBg = isLight ? "#ffffff" : "#1b1b22";
+  const activeBg = isLight ? "#09090b" : "#ffffff";
+  const activeText = isLight ? "#ffffff" : "#09090b";
 
   return (
     <>
       <style>{`
-        .devlens-mermaid-svg svg {
-          width: 100% !important;
-          max-width: 100% !important;
-          height: auto !important;
-        }
         .devlens-mermaid-svg g.devlens-clickable-node {
           cursor: pointer;
           transition: filter 0.15s ease, opacity 0.15s ease;
@@ -397,10 +508,16 @@ export function MermaidDiagramCard({
         }
         .devlens-mmd-card button:hover,
         .devlens-mmd-modal button:hover {
-          background-color: ${isLight ? "#e4e4e7" : "#272730"} !important;
+          filter: brightness(${isLight ? "0.95" : "1.12"});
+        }
+        .devlens-mmd-modal-svg svg {
+          width: 100% !important;
+          max-width: 100% !important;
+          height: auto !important;
         }
         @media (prefers-reduced-motion: reduce) {
-          .devlens-mmd-modal * {
+          .devlens-mmd-modal *,
+          .devlens-mmd-card * {
             transition: none !important;
           }
         }
@@ -409,210 +526,469 @@ export function MermaidDiagramCard({
         className="devlens-mmd-card"
         style={{
           position: "relative",
-          backgroundColor: surfaceBg,
-          border: `1px solid ${borderColor}`,
-          borderRadius: 10,
-          padding: compact ? "18px 16px 52px" : "24px 24px 56px",
+          width: "100%",
+          height: fullCanvas ? "100%" : "auto",
+          backgroundColor: fullCanvas ? (isLight ? "#f8f8fa" : "#08080a") : surfaceBg,
+          border: fullCanvas ? "none" : `1px solid ${borderColor}`,
+          borderRadius: fullCanvas ? 0 : 10,
           overflow: "hidden",
-          minHeight: compact ? 280 : 240,
           display: "flex",
           flexDirection: "column",
-          justifyContent: "center",
-          alignItems: "center",
         }}
       >
-        {svgMarkup ? (
+        {/* Inline Header Toolbar (hidden in fullCanvas where floating HUD lives at bottom-right) */}
+        {!fullCanvas && (
           <div
-            ref={inlineSvgRef}
-            className="devlens-mermaid-svg"
             style={{
-              width: "100%",
-              overflowX: "auto",
               display: "flex",
-              justifyContent: "center",
               alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 8,
+              padding: "10px 14px",
+              borderBottom: `1px solid ${borderColor}`,
+              backgroundColor: headerBg,
             }}
-            // Rendered via mermaid strict securityLevel
-            dangerouslySetInnerHTML={{ __html: svgMarkup }}
-          />
-        ) : renderError ? (
-          <div style={{ width: "100%" }}>
-            <div
-              style={{
-                fontFamily: "var(--mf-mono, monospace)",
-                fontSize: "0.75rem",
-                color: mutedText,
-                marginBottom: 8,
-              }}
-            >
-              Diagram source (preview unavailable)
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", minWidth: 0 }}>
+              <span
+                style={{
+                  fontFamily: "var(--mf-mono, monospace)",
+                  fontSize: "0.75rem",
+                  fontWeight: 600,
+                  color: primaryText,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {title}
+              </span>
+              {clickableCount > 0 && !inlineSource && (
+                <span
+                  style={{
+                    fontFamily: "var(--mf-mono, monospace)",
+                    fontSize: "0.6875rem",
+                    color: isLight ? "#1d4ed8" : "#93c5fd",
+                    backgroundColor: isLight ? "#eff6ff" : "rgba(59, 130, 246, 0.14)",
+                    border: `1px solid ${isLight ? "#bfdbfe" : "rgba(96, 165, 250, 0.3)"}`,
+                    borderRadius: 999,
+                    padding: "2px 8px",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Click any node to open file
+                </span>
+              )}
             </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              {svgMarkup && !inlineSource && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInlineFit(false);
+                      setInlineZoom((z) => Math.max(0.45, Number((z - 0.15).toFixed(2))));
+                    }}
+                    aria-label="Zoom out diagram"
+                    title="Zoom out"
+                    style={inlineBtnStyle(controlBg, borderColor, primaryText)}
+                  >
+                    -
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInlineFit(false);
+                      setInlineZoom(1);
+                    }}
+                    aria-label="Reset diagram zoom to 100%"
+                    title="Reset zoom to 100% scrollable view"
+                    style={inlineBtnStyle(controlBg, borderColor, primaryText)}
+                  >
+                    {inlineFit ? "Fit" : `${Math.round(inlineZoom * 100)}%`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInlineFit(false);
+                      setInlineZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))));
+                    }}
+                    aria-label="Zoom in diagram"
+                    title="Zoom in"
+                    style={inlineBtnStyle(controlBg, borderColor, primaryText)}
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInlineFit((v) => !v)}
+                    aria-pressed={inlineFit}
+                    title={inlineFit ? "Switch to scrollable 1:1 view" : "Fit full diagram to width"}
+                    style={inlineBtnStyle(
+                      inlineFit ? activeBg : controlBg,
+                      borderColor,
+                      inlineFit ? activeText : primaryText,
+                    )}
+                  >
+                    Fit
+                  </button>
+                </>
+              )}
+
+              {svgMarkup && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleDownloadPng}
+                    aria-label={`Download ${title} as PNG`}
+                    title="Download PNG"
+                    style={inlineBtnStyle(controlBg, borderColor, primaryText)}
+                  >
+                    PNG
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadSvg}
+                    aria-label={`Download ${title} as SVG`}
+                    title="Download SVG"
+                    style={inlineBtnStyle(controlBg, borderColor, primaryText)}
+                  >
+                    SVG
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setInlineSource((v) => !v)}
+                aria-pressed={inlineSource}
+                style={inlineBtnStyle(
+                  inlineSource ? activeBg : controlBg,
+                  borderColor,
+                  inlineSource ? activeText : primaryText,
+                )}
+              >
+                {inlineSource ? "Diagram" : "Code"}
+              </button>
+
+              {onOpenOnCanvas && (
+                <button
+                  type="button"
+                  onClick={onOpenOnCanvas}
+                  title="Open this architecture diagram on the full Studio canvas"
+                  style={inlineBtnStyle(controlBg, borderColor, primaryText)}
+                >
+                  Full Canvas
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setZoomScale(1);
+                  setPan({ x: 0, y: 0 });
+                  setShowSource(false);
+                  setIsZoomOpen(true);
+                }}
+                aria-label={`Inspect ${title} fullscreen`}
+                style={inlineBtnStyle(controlBg, borderColor, primaryText)}
+              >
+                Inspect
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Scrollable & Drag-Pannable Diagram Viewport */}
+        <div
+          ref={inlineViewportRef}
+          className="devlens-scroll"
+          onPointerDown={handleInlinePointerDown}
+          onPointerMove={handleInlinePointerMove}
+          onPointerUp={handleInlinePointerUp}
+          onPointerLeave={handleInlinePointerUp}
+          onWheel={handleInlineWheel}
+          style={{
+            flex: fullCanvas ? 1 : undefined,
+            width: "100%",
+            height: fullCanvas ? "100%" : "auto",
+            minHeight: fullCanvas ? 320 : compact ? 320 : 280,
+            maxHeight: fullCanvas ? "100%" : compact ? 520 : 620,
+            overflow: "auto",
+            padding: fullCanvas ? "76px 32px 84px" : "20px",
+            boxSizing: "border-box",
+            cursor: inlineSource ? "default" : inlineDragging ? "grabbing" : "grab",
+            userSelect: inlineSource ? "text" : "none",
+            backgroundColor: fullCanvas ? "transparent" : surfaceBg,
+            position: "relative",
+          }}
+        >
+          {inlineSource ? (
             <pre
-              className="devlens-scroll"
               style={{
                 margin: 0,
-                padding: 12,
-                borderRadius: 6,
+                padding: 16,
+                borderRadius: 8,
                 backgroundColor: isLight ? "#ffffff" : "#0a0a0d",
                 border: `1px solid ${borderColor}`,
                 fontFamily: "var(--mf-mono, monospace)",
-                fontSize: "0.75rem",
-                lineHeight: 1.55,
+                fontSize: "0.8125rem",
+                lineHeight: 1.6,
                 color: primaryText,
                 overflowX: "auto",
               }}
             >
               <code>{chart}</code>
             </pre>
-          </div>
-        ) : (
-          <div
-            role="status"
-            style={{
-              fontFamily: "var(--mf-mono, monospace)",
-              fontSize: "0.75rem",
-              color: mutedText,
-              padding: "32px 16px",
-            }}
-          >
-            Rendering architecture diagram...
-          </div>
-        )}
+          ) : svgMarkup ? (
+            <div
+              ref={inlineSvgRef}
+              className="devlens-mermaid-svg"
+              style={{
+                display: "inline-flex",
+                minWidth: "100%",
+                justifyContent: "center",
+                alignItems: "flex-start",
+              }}
+              dangerouslySetInnerHTML={{ __html: svgMarkup }}
+            />
+          ) : renderError ? (
+            <div style={{ width: "100%" }}>
+              <div
+                style={{
+                  fontFamily: "var(--mf-mono, monospace)",
+                  fontSize: "0.75rem",
+                  color: mutedText,
+                  marginBottom: 8,
+                }}
+              >
+                Diagram source (preview unavailable)
+              </div>
+              <pre
+                className="devlens-scroll"
+                style={{
+                  margin: 0,
+                  padding: 12,
+                  borderRadius: 6,
+                  backgroundColor: isLight ? "#ffffff" : "#0a0a0d",
+                  border: `1px solid ${borderColor}`,
+                  fontFamily: "var(--mf-mono, monospace)",
+                  fontSize: "0.75rem",
+                  lineHeight: 1.55,
+                  color: primaryText,
+                  overflowX: "auto",
+                }}
+              >
+                <code>{chart}</code>
+              </pre>
+            </div>
+          ) : (
+            <div
+              role="status"
+              style={{
+                fontFamily: "var(--mf-mono, monospace)",
+                fontSize: "0.75rem",
+                color: mutedText,
+                padding: "48px 16px",
+                textAlign: "center",
+              }}
+            >
+              Rendering architecture diagram...
+            </div>
+          )}
+        </div>
 
-        {/* Bottom-left interactive node hint */}
-        {clickableCount > 0 && (
+        {/* Inline Scroll Hint Footer (non-intrusive, never overlaps buttons) */}
+        {!fullCanvas && svgMarkup && !inlineSource && !inlineFit && (
           <div
             style={{
-              position: "absolute",
-              left: 12,
-              bottom: 14,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+              padding: "6px 14px",
+              borderTop: `1px solid ${borderColor}`,
+              backgroundColor: headerBg,
               fontFamily: "var(--mf-mono, monospace)",
               fontSize: "0.6875rem",
               color: mutedText,
-              pointerEvents: "none",
             }}
           >
-            Click any node to open file
+            <span>Scroll or drag to pan. Ctrl+scroll to zoom.</span>
+            <span>{Math.round(inlineZoom * 100)}%</span>
           </div>
         )}
 
-        {/* Bottom-right Quick Actions: PNG + Zoom / Inspect */}
-        <div
-          style={{
-            position: "absolute",
-            right: 10,
-            bottom: 10,
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-          }}
-        >
-          {svgMarkup && (
-            <button
-              type="button"
-              onClick={handleDownloadPng}
-              aria-label={`Download ${title} as PNG`}
-              title="Download PNG"
+        {/* Full-Canvas Floating Bottom Controls (matches Main Studio HUD) */}
+        {fullCanvas && (
+          <>
+            {clickableCount > 0 && !inlineSource && (
+              <div
+                style={{
+                  position: "absolute",
+                  left: 20,
+                  bottom: 20,
+                  padding: "6px 12px",
+                  borderRadius: 999,
+                  backgroundColor: isLight ? "rgba(255, 255, 255, 0.94)" : "rgba(18, 18, 22, 0.9)",
+                  border: `1px solid ${borderColor}`,
+                  fontFamily: "var(--mf-mono, monospace)",
+                  fontSize: "0.6875rem",
+                  color: mutedText,
+                  pointerEvents: "none",
+                  zIndex: 20,
+                }}
+              >
+                Drag or scroll to pan · Ctrl+scroll to zoom · Click any node to inspect file
+              </div>
+            )}
+
+            <div
               style={{
-                minWidth: 38,
-                minHeight: 38,
-                padding: "0 10px",
-                borderRadius: 8,
-                border: `1px solid ${borderColor}`,
-                backgroundColor: controlBg,
-                color: primaryText,
-                display: "inline-flex",
+                position: "absolute",
+                right: 20,
+                bottom: 20,
+                display: "flex",
                 alignItems: "center",
-                justifyContent: "center",
-                fontFamily: "var(--mf-mono, monospace)",
-                fontSize: "0.75rem",
-                cursor: "pointer",
+                gap: 6,
+                padding: "5px 8px",
+                borderRadius: 12,
+                backgroundColor: isLight ? "rgba(255, 255, 255, 0.95)" : "rgba(18, 18, 22, 0.9)",
+                backdropFilter: "blur(12px)",
+                border: `1px solid ${borderColor}`,
+                boxShadow: isLight
+                  ? "0 4px 16px rgba(0, 0, 0, 0.08)"
+                  : "0 6px 20px rgba(0, 0, 0, 0.45)",
+                zIndex: 20,
               }}
             >
-              PNG
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={openModal}
-            aria-label={`Expand ${title}`}
-            title="Expand, pan, and inspect diagram"
-            style={{
-              minWidth: 38,
-              minHeight: 38,
-              padding: "0 10px",
-              borderRadius: 8,
-              border: `1px solid ${borderColor}`,
-              backgroundColor: controlBg,
-              color: primaryText,
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 6,
-              fontFamily: "var(--mf-mono, monospace)",
-              fontSize: "0.75rem",
-              cursor: "pointer",
-            }}
-          >
-            <svg
-              width="15"
-              height="15"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <circle cx="11" cy="11" r="8" />
-              <line x1="21" y1="21" x2="16.65" y2="16.65" />
-              <line x1="11" y1="8" x2="11" y2="14" />
-              <line x1="8" y1="11" x2="14" y2="11" />
-            </svg>
-            <span>Inspect</span>
-          </button>
-        </div>
+              {svgMarkup && !inlineSource && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInlineFit(false);
+                      setInlineZoom((z) => Math.max(0.45, Number((z - 0.15).toFixed(2))));
+                    }}
+                    aria-label="Zoom out diagram"
+                    style={inlineBtnStyle(controlBg, borderColor, primaryText)}
+                  >
+                    -
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInlineFit(false);
+                      setInlineZoom(1);
+                    }}
+                    aria-label="Reset diagram zoom"
+                    style={inlineBtnStyle(controlBg, borderColor, primaryText)}
+                  >
+                    {inlineFit ? "Fit" : `${Math.round(inlineZoom * 100)}%`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInlineFit(false);
+                      setInlineZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))));
+                    }}
+                    aria-label="Zoom in diagram"
+                    style={inlineBtnStyle(controlBg, borderColor, primaryText)}
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInlineFit((v) => !v)}
+                    aria-pressed={inlineFit}
+                    style={inlineBtnStyle(
+                      inlineFit ? activeBg : controlBg,
+                      borderColor,
+                      inlineFit ? activeText : primaryText,
+                    )}
+                  >
+                    Fit
+                  </button>
+                </>
+              )}
+              {svgMarkup && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleDownloadPng}
+                    style={inlineBtnStyle(controlBg, borderColor, primaryText)}
+                  >
+                    PNG
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadSvg}
+                    style={inlineBtnStyle(controlBg, borderColor, primaryText)}
+                  >
+                    SVG
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setInlineSource((v) => !v)}
+                aria-pressed={inlineSource}
+                style={inlineBtnStyle(
+                  inlineSource ? activeBg : controlBg,
+                  borderColor,
+                  inlineSource ? activeText : primaryText,
+                )}
+              >
+                {inlineSource ? "Diagram" : "Source"}
+              </button>
+              <button
+                type="button"
+                onClick={handleCopySource}
+                style={inlineBtnStyle(controlBg, borderColor, primaryText)}
+              >
+                {copied ? "Copied" : "Copy"}
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
-      {/* Expanded Interactive Pan/Zoom Diagram Modal */}
+      {/* Fullscreen Pan & Zoom Modal */}
       {isZoomOpen && (
         <div
           className="devlens-mmd-modal"
           role="dialog"
           aria-modal="true"
-          aria-label={`Expanded ${title}`}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsZoomOpen(false);
-          }}
+          aria-label={title}
+          onClick={() => setIsZoomOpen(false)}
           style={{
             position: "fixed",
             inset: 0,
-            zIndex: 1000,
-            backgroundColor: isLight ? "rgba(9, 9, 11, 0.55)" : "rgba(0, 0, 0, 0.8)",
+            zIndex: 2000,
+            backgroundColor: isLight ? "rgba(9, 9, 11, 0.55)" : "rgba(0, 0, 0, 0.78)",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            padding: "clamp(12px, 3vw, 28px)",
+            padding: 20,
           }}
         >
           <div
+            onClick={(e) => e.stopPropagation()}
             style={{
-              width: "100%",
-              maxWidth: 1280,
-              height: "90vh",
-              backgroundColor: isLight ? "#ffffff" : "#0e0e13",
+              width: "min(1260px, 96vw)",
+              maxHeight: "92vh",
+              backgroundColor: isLight ? "#ffffff" : "#111116",
               border: `1px solid ${borderColor}`,
               borderRadius: 12,
               display: "flex",
               flexDirection: "column",
               overflow: "hidden",
-              boxShadow: isLight
-                ? "0 20px 50px rgba(0, 0, 0, 0.18)"
-                : "0 24px 60px rgba(0, 0, 0, 0.65)",
+              boxShadow: "0 24px 64px rgba(0, 0, 0, 0.35)",
             }}
           >
-            {/* Modal Toolbar */}
+            {/* Modal Header */}
             <div
               style={{
                 display: "flex",
@@ -622,14 +998,13 @@ export function MermaidDiagramCard({
                 gap: 8,
                 padding: "12px 16px",
                 borderBottom: `1px solid ${borderColor}`,
-                backgroundColor: surfaceBg,
               }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 <span
                   style={{
                     fontFamily: "var(--mf-mono, monospace)",
-                    fontSize: "0.75rem",
+                    fontSize: "0.8125rem",
                     fontWeight: 600,
                     color: primaryText,
                   }}
@@ -644,11 +1019,11 @@ export function MermaidDiagramCard({
                       color: mutedText,
                     }}
                   >
-                    Drag to pan · Ctrl+Scroll to zoom{clickableCount > 0 ? " · Click node to open file" : ""}
+                    Drag to pan · Ctrl+scroll to zoom
+                    {clickableCount > 0 ? " · Click node to open file" : ""}
                   </span>
                 )}
               </div>
-
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                 {!showSource && (
                   <>
@@ -771,7 +1146,7 @@ export function MermaidDiagramCard({
               ) : (
                 <div
                   ref={modalSvgRef}
-                  className="devlens-mermaid-svg"
+                  className="devlens-mermaid-svg devlens-mmd-modal-svg"
                   style={{
                     transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoomScale})`,
                     transformOrigin: "center center",
@@ -789,6 +1164,25 @@ export function MermaidDiagramCard({
       )}
     </>
   );
+}
+
+function inlineBtnStyle(bg: string, border: string, color: string): React.CSSProperties {
+  return {
+    minHeight: 30,
+    minWidth: 30,
+    padding: "3px 9px",
+    borderRadius: 6,
+    border: `1px solid ${border}`,
+    backgroundColor: bg,
+    color,
+    fontFamily: "var(--mf-mono, monospace)",
+    fontSize: "0.72rem",
+    fontWeight: 500,
+    cursor: "pointer",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+  };
 }
 
 function modalBtnStyle(bg: string, border: string, color: string): React.CSSProperties {

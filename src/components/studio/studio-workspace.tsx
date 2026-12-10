@@ -44,6 +44,10 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
   const chat = useChat(analysisState.sessionId ?? sessionId ?? null);
 
   const [activeTab, setActiveTab] = useState<StudioTab>("architecture");
+  const [canvasLayoutRequest, setCanvasLayoutRequest] = useState<{
+    mode: "lanes" | "radial" | "diagram";
+    nonce: number;
+  }>({ mode: "lanes", nonce: 0 });
   const [activeFile, setActiveFile] = useState<string | null>(null);
   const [branch, setBranch] = useState("main");
   const [selectedLang, setSelectedLang] = useState<string | null>(null);
@@ -574,6 +578,10 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
                 <ArchitectureCanvas
                   graphData={analysisState.graphData}
                   sessionId={analysisState.sessionId ?? sessionId}
+                  repoLabel={repoLabel}
+                  onboardingMarkdown={onboardingDoc}
+                  preferredLayoutMode={canvasLayoutRequest.mode}
+                  preferredLayoutNonce={canvasLayoutRequest.nonce}
                   activeFile={activeFile}
                   onSelectNode={(_id, path) => setActiveFile(path)}
                   onAskCopilotAboutFile={(path) => {
@@ -625,6 +633,13 @@ export function StudioWorkspace({ repoUrl, jobId, sessionId, onClose }: StudioWo
                   onAskCopilot={(prompt) => {
                     setCopilotCollapsed(false);
                     chat.sendMessage(prompt);
+                  }}
+                  onOpenDiagramOnCanvas={() => {
+                    setCanvasLayoutRequest((curr) => ({
+                      mode: "diagram",
+                      nonce: curr.nonce + 1,
+                    }));
+                    setActiveTab("architecture");
                   }}
                   theme={theme}
                 />

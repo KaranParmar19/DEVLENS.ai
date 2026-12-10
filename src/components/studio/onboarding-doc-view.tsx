@@ -8,6 +8,7 @@ export interface OnboardingDocViewProps {
   graphData?: GraphData | null;
   onSelectFile?: (path: string) => void;
   onAskCopilot?: (prompt: string) => void;
+  onOpenDiagramOnCanvas?: () => void;
   isLoading?: boolean;
   isAnalyzingRepo?: boolean;
   error?: string | null;
@@ -442,6 +443,24 @@ export function buildClientMermaidFallback(graphData?: GraphData | null): string
   return lines.length >= 3 ? lines.join("\n") : null;
 }
 
+/**
+ * Extracts the primary Mermaid architecture diagram from generated Onboarding Docs markdown,
+ * falling back to a client-generated Mermaid graph from `graphData` when docs are not yet loaded.
+ */
+export function extractPrimaryMermaidDiagram(
+  markdownContent?: string,
+  graphData?: GraphData | null,
+): string | null {
+  if (markdownContent) {
+    const m = markdownContent.match(/```mermaid\s*\n([\s\S]*?)```/i);
+    const code = m?.[1]?.trim();
+    if (code && hasMermaidEdges(code)) {
+      return code;
+    }
+  }
+  return buildClientMermaidFallback(graphData);
+}
+
 interface GenerationStage {
   phase: string;
   title: string;
@@ -825,6 +844,7 @@ export function OnboardingDocView({
   isAnalyzingRepo = false,
   error = null,
   onRetry,
+  onOpenDiagramOnCanvas,
   theme = "light",
 }: OnboardingDocViewProps) {
   const [copied, setCopied] = useState(false);
@@ -2232,17 +2252,10 @@ export function OnboardingDocView({
                 border-bottom: 1px solid ${borderLine};
               }
               .devlens-wiki-hero-split {
-                display: grid;
-                grid-template-columns: 1fr;
-                gap: 24px;
-                align-items: start;
+                display: flex;
+                flex-direction: column;
+                gap: 22px;
                 margin: 20px 0 28px;
-              }
-              @media (min-width: 900px) {
-                .devlens-wiki-hero-split {
-                  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
-                  gap: 28px;
-                }
               }
               @media (min-width: 1120px) {
                 .devlens-wiki-shell {
@@ -2370,7 +2383,7 @@ export function OnboardingDocView({
                     )}
                   </div>
 
-                  {/* Two-Column Hero Split: Diagram Left + Architectural Prose & Highlights Right */}
+                  {/* Full-Width Stacked Hero: Interactive Scrollable Diagram Above Architectural Prose */}
                   <div className="devlens-wiki-hero-split">
                     <MermaidDiagramCard
                       chart={heroSplit.mermaidCode}
@@ -2379,6 +2392,7 @@ export function OnboardingDocView({
                       compact
                       onSelectFile={onSelectFile}
                       knownFiles={knownFilesList}
+                      onOpenOnCanvas={onOpenDiagramOnCanvas}
                     />
                     <div style={{ minWidth: 0 }}>
                       {renderMarkdownBlocks(heroSplit.proseMarkdown, undefined, false, 1)}

@@ -3,6 +3,7 @@ import { resolveDiagramFilePath } from "./mermaid-diagram";
 import {
   extractHeadings,
   extractHeroSplit,
+  extractPrimaryMermaidDiagram,
   buildClientMermaidFallback,
   parseBracketCitation,
   hasMermaidEdges,
@@ -161,5 +162,20 @@ Clients manage OAuth2 refresh and caching in [[src/client.py]].
     );
     expect(resolveDiagramFilePath("User / Client", known)).toBeNull();
     expect(resolveDiagramFilePath("MongoDB Atlas", known)).toBeNull();
+  });
+
+  it("extracts primary Mermaid diagram from markdown or falls back to graphData", () => {
+    const fromMd = extractPrimaryMermaidDiagram(sampleWiki, null);
+    expect(fromMd).toContain("Client --> Transports");
+
+    const fromGraph = extractPrimaryMermaidDiagram(undefined, {
+      nodes: [
+        { id: "a", label: "App.jsx", path: "client/src/App.jsx", is_entry: true },
+        { id: "b", label: "Room.jsx", path: "client/src/Room.jsx" },
+      ],
+      edges: [["a", "b"]],
+    });
+    expect(fromGraph).toBeTruthy();
+    expect(hasMermaidEdges(fromGraph!)).toBe(true);
   });
 });

@@ -1,10 +1,16 @@
 import { useState, useRef, useMemo, useEffect, useCallback } from "react";
 import type { GraphData, GraphNode } from "./studio-types";
 import { CodeViewerDrawer } from "./code-viewer-drawer";
+import { MermaidDiagramCard } from "./mermaid-diagram";
+import { extractPrimaryMermaidDiagram } from "./onboarding-doc-view";
 
 interface ArchitectureCanvasProps {
   graphData?: GraphData | null;
   sessionId?: string;
+  repoLabel?: string;
+  onboardingMarkdown?: string;
+  preferredLayoutMode?: "lanes" | "radial" | "diagram";
+  preferredLayoutNonce?: number;
   activeFile?: string | null;
   onSelectNode: (nodeId: string, path: string) => void;
   onAskCopilotAboutFile: (path: string) => void;
@@ -14,6 +20,10 @@ interface ArchitectureCanvasProps {
 export function ArchitectureCanvas({
   graphData,
   sessionId,
+  repoLabel = "Repository",
+  onboardingMarkdown,
+  preferredLayoutMode,
+  preferredLayoutNonce,
   activeFile,
   onSelectNode,
   onAskCopilotAboutFile,
@@ -31,12 +41,46 @@ export function ArchitectureCanvas({
   const [inspectingNode, setInspectingNode] = useState<GraphNode | null>(null);
   const [blastRadiusMode, setBlastRadiusMode] = useState(false);
   const [filterMode, setFilterMode] = useState<"all" | "entry" | "complexity" | "coupling">("all");
-  const [layoutMode, setLayoutMode] = useState<"lanes" | "radial">("lanes");
+  const [layoutMode, setLayoutMode] = useState<"lanes" | "radial" | "diagram">("lanes");
   const [hideTests, setHideTests] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (preferredLayoutMode && preferredLayoutNonce) {
+      setLayoutMode(preferredLayoutMode);
+    }
+  }, [preferredLayoutMode, preferredLayoutNonce]);
 
   // Real graph only: an empty graph renders an explicit empty state (see below)
   const nodes: GraphNode[] = useMemo(() => graphData?.nodes ?? [], [graphData]);
   const edges: [string, string][] = useMemo(() => graphData?.edges ?? [], [graphData]);
+
+  const diagramCode = useMemo(
+    () => extractPrimaryMermaidDiagram(onboardingMarkdown, graphData),
+    [onboardingMarkdown, graphData],
+  );
+  const knownFilesList = useMemo(
+    () => nodes.map((n) => n.path).filter((p): p is string => Boolean(p)),
+    [nodes],
+  );
+
+  const handleSelectDiagramFile = useCallback(
+    (resolvedPath: string) => {
+      const normalized = resolvedPath.replace(/\\/g, "/").toLowerCase();
+      const matched =
+        nodes.find((n) => (n.path || "").replace(/\\/g, "/").toLowerCase() === normalized) ||
+        nodes.find((n) =>
+          (n.path || "").replace(/\\/g, "/").toLowerCase().endsWith(`/${normalized}`),
+        );
+      if (matched) {
+        setSelectedNodeId(matched.id);
+        setInspectingNode(matched);
+        onSelectNode(matched.id, matched.path);
+      } else {
+        onSelectNode(resolvedPath, resolvedPath);
+      }
+    },
+    [nodes, onSelectNode],
+  );
 
   // Test file classifier (identifies test suites and test fixtures)
   const isTestFile = useCallback((node: GraphNode): boolean => {
@@ -469,6 +513,7 @@ export function ArchitectureCanvas({
 
   // Hardware-accelerated 60fps 2-finger trackpad scroll & cursor-centered pinch zoom
   useEffect(() => {
+    if (layoutMode === "diagram") return;
     const el = containerRef.current;
     if (!el) return;
 
@@ -536,7 +581,7 @@ export function ArchitectureCanvas({
       el.removeEventListener("wheel", handleNativeWheel);
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, []);
+  }, [layoutMode]);
 
   const resetView = useCallback(() => {
     if (layoutMode === "lanes") {
@@ -598,22 +643,22 @@ export function ArchitectureCanvas({
   return (
     <div
       ref={containerRef}
-      onMouseDown={onMouseDown}
-      onMouseMove={onMouseMove}
-      onMouseUp={onMouseUp}
-      onTouchStart={onTouchStart}
-      onTouchMove={onTouchMove}
-      onTouchEnd={onTouchEnd}
-      onTouchCancel={onTouchEnd}
+      onMouseDown={layoutMode === "diagram" ? undefined : onMouseDown}
+      onMouseMove={layoutMode === "diagram" ? undefined : onMouseMove}
+      onMouseUp={layoutMode === "diagram" ? undefined : onMouseUp}
+      onTouchStart={layoutMode === "diagram" ? undefined : onTouchStart}
+      onTouchMove={layoutMode === "diagram" ? undefined : onTouchMove}
+      onTouchEnd={layoutMode === "diagram" ? undefined : onTouchEnd}
+      onTouchCancel={layoutMode === "diagram" ? undefined : onTouchEnd}
       style={{
         position: "relative",
         width: "100%",
         height: "100%",
         backgroundColor: isLight ? "#f8f8fa" : "#08080a",
         overflow: "hidden",
-        cursor: isDragging ? "grabbing" : "grab",
-        userSelect: "none",
-        touchAction: "none",
+        cursor: layoutMode === "diagram" ? "default" : isDragging ? "grabbing" : "grab",
+        userSelect: layoutMode === "diagram" ? "auto" : "none",
+        touchAction: layoutMode === "diagram" ? "auto" : "none",
         transition: "background-color 0.2s ease",
       }}
     >
@@ -705,8 +750,36 @@ export function ArchitectureCanvas({
           >
             <span>◉</span> Radial
           </button>
+          <button
+            type="button"
+            onClick={() => setLayoutMode("diagram")}
+            style={{
+              padding: "4px 10px",
+              borderRadius: 999,
+              border: "none",
+              background: layoutMode === "diagram" ? (isLight ? "#09090b" : "#ffffff") : "transparent",
+              color: layoutMode === "diagram"
+                ? isLight
+                  ? "#ffffff"
+                  : "#000000"
+                : isLight
+                ? "rgba(9, 9, 11, 0.7)"
+                : "rgba(255, 255, 255, 0.6)",
+              fontWeight: layoutMode === "diagram" ? 600 : 400,
+              cursor: "pointer",
+              transition: "all 0.15s",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+            }}
+            title="Architecture Diagram: Interactive layered flowchart with clickable file nodes"
+          >
+            <span>⊞</span> Diagram
+          </button>
         </div>
 
+        {layoutMode !== "diagram" && (
+          <>
         {/* Divider */}
         <div
           style={{
@@ -800,8 +873,46 @@ export function ArchitectureCanvas({
           <span>{hideTests ? "⊘" : "○"}</span>
           <span>{hideTests ? `Hide Tests (${testCount})` : "Show Tests"}</span>
         </button>
+          </>
+        )}
       </div>
 
+      {/* Main Screen Architecture Diagram View */}
+      {layoutMode === "diagram" ? (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 10,
+          }}
+        >
+          {diagramCode ? (
+            <MermaidDiagramCard
+              chart={diagramCode}
+              title={`${repoLabel} Architecture`}
+              theme={theme}
+              fullCanvas
+              onSelectFile={handleSelectDiagramFile}
+              knownFiles={knownFilesList}
+            />
+          ) : (
+            <div
+              style={{
+                width: "100%",
+                height: "100%",
+                display: "grid",
+                placeItems: "center",
+                fontFamily: "var(--mf-mono, monospace)",
+                fontSize: "0.8125rem",
+                color: isLight ? "rgba(9, 9, 11, 0.6)" : "rgba(255, 255, 255, 0.6)",
+              }}
+            >
+              No architecture diagram edges available for this repository.
+            </div>
+          )}
+        </div>
+      ) : (
+      <>
       {/* SVG Canvas for Lanes, Edges & Nodes */}
       <svg
         style={{
@@ -1328,6 +1439,8 @@ export function ArchitectureCanvas({
           2-Finger scroll to pan · Pinch to zoom
         </span>
       </div>
+      </>
+      )}
 
       {/* Sleek Non-intrusive Selected Node Pill */}
       {selectedNode && !isInspectorOpen && (
