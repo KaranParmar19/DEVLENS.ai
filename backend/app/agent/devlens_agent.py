@@ -726,18 +726,40 @@ class DevLensAgent:
             return cleaned
         return None
 
+    @staticmethod
+    def _quote_unquoted_mermaid_labels(diagram: str) -> str:
+        """
+        Repair common LLM Mermaid syntax mistakes such as unquoted rectangular node labels
+        containing inner brackets (e.g. `FE[Frontend Shell<br/>[src/routes/]]` ->
+        `FE["Frontend Shell<br/>[src/routes/]"]`) and Unicode arrows.
+        """
+        fixed_lines: list[str] = []
+        node_decl_re = re.compile(r"^(\s*)([A-Za-z][A-Za-z0-9_-]*)\[(?!\[|\(|\")(.*?)\]\s*$")
+        for line in diagram.splitlines():
+            clean_line = line.replace("→", "-->")
+            m = node_decl_re.match(clean_line)
+            if m and not clean_line.lstrip().startswith(("classDef ", "class ", "style ", "subgraph ")):
+                indent, nid, raw_label = m.groups()
+                safe_label = raw_label.replace('"', "'").strip()
+                clean_line = f'{indent}{nid}["{safe_label}"]'
+            fixed_lines.append(clean_line)
+        return "\n".join(fixed_lines)
+
     def _sanitize_mermaid_diagram(self, raw: str | None, facts: dict[str, Any]) -> str:
-        """Validate model-generated Mermaid syntax or fall back to deterministic GitDiagram-style topology."""
+        """Validate model-generated Mermaid syntax or fall back to deterministic vertical GitDiagram topology."""
         from app.core.facts_extractor import build_architecture_mermaid
 
         cleaned = self._clean_mermaid_block(raw)
         if cleaned:
+            cleaned = self._quote_unquoted_mermaid_labels(cleaned)
             lines = cleaned.splitlines()
-            # Ensure diagram has real edges and balanced subgraph/end blocks
-            has_edges = sum(1 for ln in lines if "-->" in ln or "-.->" in ln or "==>" in ln) >= 2
+            edge_count = sum(1 for ln in lines if "-->" in ln or "-.->" in ln or "==>" in ln)
             sg_opens = sum(1 for ln in lines if re.match(r"^\s*subgraph\b", ln))
             sg_closes = sum(1 for ln in lines if re.match(r"^\s*end\s*$", ln))
-            if len(lines) >= 4 and has_edges and sg_opens == sg_closes:
+            graph_edge_count = len((self.graph_cache or {}).get("edges", []) or [])
+            # Reject sparse toy LLM stubs without subgraphs when the real AST graph has rich structure
+            is_too_sparse = graph_edge_count >= 8 and (sg_opens == 0 or edge_count < 6)
+            if len(lines) >= 6 and edge_count >= 2 and sg_opens == sg_closes and not is_too_sparse:
                 return cleaned
         return build_architecture_mermaid(facts, self.graph_cache)
 

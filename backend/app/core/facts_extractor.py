@@ -2326,23 +2326,40 @@ def _detect_external_services(facts: dict[str, Any]) -> list[tuple[str, str, str
     return services
 
 
-def _append_gitdiagram_styles(lines: list[str], class_members: dict[str, list[str]], subgraph_ids: list[str]) -> None:
-    """Append crisp GitDiagram-style classDef definitions and neutral subgraph backgrounds."""
+def _append_gitdiagram_styles(
+    lines: list[str],
+    class_members: dict[str, list[str]],
+    subgraph_styles: list[tuple[str, str]] | list[str],
+) -> None:
+    """Append pastel GitDiagram-style card classDefs and layer-tinted subgraph containers."""
     lines.append("")
-    lines.append("    classDef actor fill:#e0e7ff,stroke:#4f46e5,color:#1e1b4b,stroke-width:1.5px")
-    lines.append("    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#1e3a8a,stroke-width:1.5px")
-    lines.append("    classDef feature fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:1.5px")
-    lines.append("    classDef backend fill:#d1fae5,stroke:#059669,color:#064e3b,stroke-width:1.5px")
-    lines.append("    classDef core fill:#ede9fe,stroke:#7c3aed,color:#4c1d95,stroke-width:1.5px")
-    lines.append("    classDef datastore fill:#fef9c3,stroke:#ca8a04,color:#713f12,stroke-width:1.5px")
-    lines.append("    classDef external fill:#f1f5f9,stroke:#475569,color:#0f172a,stroke-width:1.5px")
+    lines.append("    classDef actor fill:#e0e7ff,stroke:#6366f1,color:#1e1b4b,stroke-width:1.5px")
+    lines.append("    classDef frontend fill:#f4f8ff,stroke:#93c5fd,color:#0f172a,stroke-width:1.25px")
+    lines.append("    classDef feature fill:#fffaf5,stroke:#fdba74,color:#0f172a,stroke-width:1.25px")
+    lines.append("    classDef backend fill:#f0fdf7,stroke:#6ee7b7,color:#0f172a,stroke-width:1.25px")
+    lines.append("    classDef core fill:#faf7ff,stroke:#c4b5fd,color:#0f172a,stroke-width:1.25px")
+    lines.append("    classDef datastore fill:#fffbeb,stroke:#f59e0b,color:#78350f,stroke-width:1.25px")
+    lines.append("    classDef external fill:#f8fafc,stroke:#94a3b8,color:#0f172a,stroke-width:1.25px")
 
     for cls_name, ids in class_members.items():
         if ids:
             lines.append(f"    class {','.join(ids)} {cls_name}")
 
-    for sg_id in subgraph_ids:
-        lines.append(f"    style {sg_id} fill:#f8fafc,stroke:#cbd5e1,stroke-width:1px,color:#334155")
+    sg_palette = {
+        "frontend_shell": "fill:#e0ecff,stroke:#93c5fd,stroke-width:1.25px,color:#1e40af",
+        "feature_ui": "fill:#ffedd5,stroke:#fdba74,stroke-width:1.25px,color:#9a3412",
+        "backend_api": "fill:#d1fae5,stroke:#6ee7b7,stroke-width:1.25px,color:#065f46",
+        "core_data": "fill:#ede9fe,stroke:#c4b5fd,stroke-width:1.25px,color:#5b21b6",
+        "external": "fill:#fef9c3,stroke:#fde047,stroke-width:1.25px,color:#854d0e",
+    }
+    default_sg = "fill:#f1f5f9,stroke:#cbd5e1,stroke-width:1.25px,color:#334155"
+
+    for item in subgraph_styles:
+        if isinstance(item, tuple):
+            sg_id, layer_key = item
+            lines.append(f"    style {sg_id} {sg_palette.get(layer_key, default_sg)}")
+        else:
+            lines.append(f"    style {item} {default_sg}")
 
 
 def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any] | None = None) -> str:
@@ -2382,7 +2399,7 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
         "datastore": [],
         "external": [],
     }
-    subgraph_ids: list[str] = []
+    subgraph_ids: list[tuple[str, str]] = []
 
     # Primary path: build a rich, connected layered graph directly from verified import edges
     if all_edges:
@@ -2398,7 +2415,7 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
 
         selected: list[str] = []
         selected_set: set[str] = set()
-        max_nodes = 15
+        max_nodes = 20
 
         def _add_node(p: str) -> None:
             if p not in selected_set and len(selected) < max_nodes:
@@ -2456,7 +2473,7 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
         active_edges = [
             (src, dst) for src, dst in all_edges
             if src in selected_set and dst in selected_set
-        ][:24]
+        ][:30]
 
         if active_edges:
             connected_nodes: list[str] = []
@@ -2475,16 +2492,9 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
                 basename_counts[b] = basename_counts.get(b, 0) + 1
             dup_names = {b for b, c in basename_counts.items() if c > 1}
 
-            # Top-level actor + detected external datastores
+            # Top-level actor (external datastores are placed in a bottom vertical tier below Core Logic)
             lines.append('    USER(("User / Client"))')
             class_members["actor"].append("USER")
-
-            for svc_id, svc_label, svc_cls in external_services:
-                if svc_cls == "datastore":
-                    lines.append(f'    {svc_id}[("{svc_label}")]')
-                else:
-                    lines.append(f'    {svc_id}["{svc_label}"]')
-                class_members[svc_cls].append(svc_id)
 
             node_ids: dict[str, str] = {}
             node_labels: dict[str, str] = {}
@@ -2500,7 +2510,7 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
                 node_layer[p] = layer_info
                 class_members[layer_info[2]].append(nid)
 
-            # Group into architectural subgraphs ordered top-to-bottom
+            # Group into architectural subgraphs stacked strictly top-to-bottom vertically
             layer_order = ["frontend_shell", "feature_ui", "backend_api", "core_data", "core_root"]
             grouped: dict[str, tuple[str, list[str]]] = {}
             for p in connected_nodes:
@@ -2513,17 +2523,40 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
                 k for k in grouped if k not in layer_order
             ]
 
+            tier_top_nodes: list[str] = []
+            tier_bottom_nodes: list[str] = []
+
             for g_idx, g_key in enumerate(ordered_keys):
                 g_title, g_paths = grouped[g_key]
                 sg_id = f"SG_{g_idx}"
-                subgraph_ids.append(sg_id)
+                subgraph_ids.append((sg_id, g_key))
                 safe_title = _sanitize_mermaid_label(g_title)
                 lines.append(f'    subgraph {sg_id}["{safe_title}"]')
+                lines.append("        direction TB")
                 for p in g_paths:
                     lines.append(f'        {node_ids[p]}["{node_labels[p]}"]')
                 lines.append("    end")
 
-            # Connect User -> primary entry root (prefer frontend shell; only attach backend directly when there is no frontend)
+                # Pick top-most (entry/highest out-degree) and bottom-most (leaf/highest in-degree) nodes for vertical tier spine
+                top_sorted = sorted(g_paths, key=lambda x: (-out_deg.get(x, 0), in_deg.get(x, 0)))
+                bot_sorted = sorted(g_paths, key=lambda x: (out_deg.get(x, 0), -in_deg.get(x, 0)))
+                tier_top_nodes.append(node_ids[top_sorted[0]])
+                tier_bottom_nodes.append(node_ids[bot_sorted[0]])
+
+            if external_services:
+                ext_sg_id = f"SG_{len(ordered_keys)}"
+                subgraph_ids.append((ext_sg_id, "external"))
+                lines.append(f'    subgraph {ext_sg_id}["External Services and Storage"]')
+                lines.append("        direction LR")
+                for svc_id, svc_label, svc_cls in external_services:
+                    if svc_cls == "datastore":
+                        lines.append(f'        {svc_id}[("{svc_label}")]')
+                    else:
+                        lines.append(f'        {svc_id}["{svc_label}"]')
+                    class_members[svc_cls].append(svc_id)
+                lines.append("    end")
+
+            # Connect User -> primary entry root at the top of the vertical stack
             ep_path_set = {str(ep["path"]) for ep in entry_points}
             frontend_nodes = [p for p in connected_nodes if node_layer[p][2] in ("frontend", "feature")]
             backend_nodes = [p for p in connected_nodes if node_layer[p][0] == "backend_api"]
@@ -2543,8 +2576,12 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
                 fe_roots = [p for p in root_candidates if node_layer[p][2] in ("frontend", "feature")] or frontend_nodes[:1]
                 lines.append(f'    USER -.->|"opens"| {node_ids[fe_roots[0]]}')
             else:
-                for rp in (root_candidates or connected_nodes[:1])[:2]:
+                for rp in (root_candidates or connected_nodes[:1])[:1]:
                     lines.append(f'    USER -.->|"calls"| {node_ids[rp]}')
+
+            # Enforce strict vertical stacking across every architectural tier (prevents side-by-side horizontal sprawl)
+            for t_idx in range(len(tier_bottom_nodes) - 1):
+                lines.append(f"    {tier_bottom_nodes[t_idx]} ~~~ {tier_top_nodes[t_idx + 1]}")
 
             # Verified AST import edges with semantic verbs
             has_fe_to_be_edge = False
@@ -2554,14 +2591,14 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
                 if node_layer[src][2] in ("frontend", "feature") and node_layer[dst][2] in ("backend", "core"):
                     has_fe_to_be_edge = True
 
-            # Bridge frontend -> backend vertically across the HTTP/WS boundary when both exist without a static import
+            # Bridge frontend -> backend vertically across the HTTP/WS boundary from the lowest frontend layer
             if frontend_nodes and backend_nodes and not has_fe_to_be_edge:
                 fe_bridge_candidates = sorted(
                     frontend_nodes,
                     key=lambda p: (
-                        0 if any(k in p.lower() for k in ("api.", "client", "socket", "authcontext", "context", "dashboard")) else 1,
-                        0 if node_layer[p][0] == "frontend_shell" else 1,
-                        in_deg.get(p, 0),
+                        0 if any(k in p.lower() for k in ("api.", "client", "socket", "authcontext")) else 1,
+                        0 if node_layer[p][0] == "feature_ui" else 1,
+                        out_deg.get(p, 0),
                     ),
                 )
                 be_entry_candidates = sorted(
@@ -2575,7 +2612,7 @@ def build_architecture_mermaid(facts: dict[str, Any], graph_cache: dict[str, Any
                     f'    {node_ids[fe_bridge_candidates[0]]} -.->|"HTTP / WS"| {node_ids[be_entry_candidates[0]]}'
                 )
 
-            # Connect core/backend nodes to verified external datastores/APIs
+            # Connect core/backend nodes to verified external datastores/APIs at the bottom tier
             if external_services:
                 data_nodes = sorted(
                     core_nodes + backend_nodes,

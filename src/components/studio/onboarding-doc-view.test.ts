@@ -1,10 +1,15 @@
 import { describe, it, expect } from "vitest";
-import { resolveDiagramFilePath } from "./mermaid-diagram";
+import {
+  parseMermaidEdgeEndpoints,
+  resolveDiagramFilePath,
+  sanitizeMermaidSyntax,
+} from "./mermaid-diagram";
 import {
   extractHeadings,
   extractHeroSplit,
   extractPrimaryMermaidDiagram,
   buildClientMermaidFallback,
+  buildCompleteVerticalGitDiagram,
   parseBracketCitation,
   hasMermaidEdges,
   stripRawHtmlTags,
@@ -177,5 +182,67 @@ Clients manage OAuth2 refresh and caching in [[src/client.py]].
     });
     expect(fromGraph).toBeTruthy();
     expect(hasMermaidEdges(fromGraph!)).toBe(true);
+  });
+
+  it("repairs unquoted bracket labels and unicode arrows in LLM Mermaid syntax", () => {
+    const broken = `flowchart TD
+    USER(("User"))
+    FE[Frontend Shell<br/>[src/routes/]]
+    API[Backend API<br/>[backend/app/main.py]]
+    USER →|"opens"| FE
+    FE →|"calls"| API`;
+    const fixed = sanitizeMermaidSyntax(broken);
+    expect(fixed).toContain('FE["Frontend Shell<br/>[src/routes/]"]');
+    expect(fixed).toContain('API["Backend API<br/>[backend/app/main.py]"]');
+    expect(fixed).toContain('USER -->|"opens"| FE');
+    expect(fixed).not.toContain("→");
+  });
+
+  it("builds a complete vertical GitDiagram and replaces sparse LLM stubs when graphData is rich", () => {
+    const richGraph = {
+      nodes: [
+        { id: "n1", label: "dashboard.tsx", path: "src/routes/dashboard.tsx", is_entry: true },
+        { id: "n2", label: "api.ts", path: "src/lib/api.ts" },
+        { id: "n3", label: "studio-workspace.tsx", path: "src/components/studio/studio-workspace.tsx" },
+        { id: "n4", label: "onboarding-doc-view.tsx", path: "src/components/studio/onboarding-doc-view.tsx" },
+        { id: "n5", label: "mermaid-diagram.tsx", path: "src/components/studio/mermaid-diagram.tsx" },
+        { id: "n6", label: "main.py", path: "backend/app/main.py", is_entry: true },
+        { id: "n7", label: "repos.py", path: "backend/app/api/routes/repos.py" },
+        { id: "n8", label: "repo_tasks.py", path: "backend/app/tasks/repo_tasks.py" },
+        { id: "n9", label: "vector_store.py", path: "backend/app/rag/vector_store.py" },
+      ],
+      edges: [
+        ["n1", "n2"],
+        ["n1", "n3"],
+        ["n3", "n4"],
+        ["n4", "n5"],
+        ["n6", "n7"],
+        ["n7", "n8"],
+        ["n8", "n9"],
+      ] as [string, string][],
+    };
+
+    const vertical = buildCompleteVerticalGitDiagram(richGraph);
+    expect(vertical).toBeTruthy();
+    expect(vertical).toContain("flowchart TD");
+    expect(vertical).toContain("direction TB");
+    expect(vertical).toContain("~~~");
+    expect(vertical).toContain('subgraph SG_0["Frontend Shell and Routing"]');
+    expect(vertical).toContain('subgraph SG_1["Interactive Workspace UI"]');
+    expect(vertical).toContain('subgraph SG_2["Backend API and Services"]');
+    expect(vertical).toContain('subgraph SG_3["Core Logic and Data Layer"]');
+
+    const sparseStubMd = `## 1. Overview\n\`\`\`mermaid\nflowchart TD\n    USER(("User"))\n    FE[Shell<br/>[src/]]\n    API[API<br/>[main.py]]\n    USER --> FE\n    FE --> API\n\`\`\``;
+    const upgraded = extractPrimaryMermaidDiagram(sparseStubMd, richGraph);
+    expect(upgraded).toContain("direction TB");
+    expect(upgraded).toContain("~~~");
+  });
+
+  it("parses Mermaid v11 edge data-ids including underscore node IDs for hover route highlighting", () => {
+    const ids = new Set(["USER", "N0", "N14", "DB_MONGO", "CACHE_REDIS"]);
+    expect(parseMermaidEdgeEndpoints("L_USER_N0_0", ids)).toEqual(["USER", "N0"]);
+    expect(parseMermaidEdgeEndpoints("L_N14_DB_MONGO_0", ids)).toEqual(["N14", "DB_MONGO"]);
+    expect(parseMermaidEdgeEndpoints("L_CACHE_REDIS_N0_2", ids)).toEqual(["CACHE_REDIS", "N0"]);
+    expect(parseMermaidEdgeEndpoints("L_UNKNOWN_N0_0", ids)).toBeNull();
   });
 });

@@ -2,7 +2,10 @@ import { useState, useRef, useMemo, useEffect, useCallback } from "react";
 import type { GraphData, GraphNode } from "./studio-types";
 import { CodeViewerDrawer } from "./code-viewer-drawer";
 import { MermaidDiagramCard } from "./mermaid-diagram";
-import { extractPrimaryMermaidDiagram } from "./onboarding-doc-view";
+import {
+  buildCompleteVerticalGitDiagram,
+  extractPrimaryMermaidDiagram,
+} from "./onboarding-doc-view";
 
 interface ArchitectureCanvasProps {
   graphData?: GraphData | null;
@@ -57,6 +60,10 @@ export function ArchitectureCanvas({
   const diagramCode = useMemo(
     () => extractPrimaryMermaidDiagram(onboardingMarkdown, graphData),
     [onboardingMarkdown, graphData],
+  );
+  const fallbackDiagramCode = useMemo(
+    () => buildCompleteVerticalGitDiagram(graphData),
+    [graphData],
   );
   const knownFilesList = useMemo(
     () => nodes.map((n) => n.path).filter((p): p is string => Boolean(p)),
@@ -889,6 +896,7 @@ export function ArchitectureCanvas({
           {diagramCode ? (
             <MermaidDiagramCard
               chart={diagramCode}
+              fallbackChart={fallbackDiagramCode}
               title={`${repoLabel} Architecture`}
               theme={theme}
               fullCanvas

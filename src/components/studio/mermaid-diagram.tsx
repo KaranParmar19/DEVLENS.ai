@@ -2,6 +2,8 @@ import React, { useEffect, useId, useState, useCallback, useRef } from "react";
 
 interface MermaidDiagramCardProps {
   chart: string;
+  /** Optional verified fallback Mermaid chart rendered automatically if `chart` fails to parse. */
+  fallbackChart?: string | null;
   title?: string;
   theme?: "dark" | "light";
   compact?: boolean;
@@ -14,6 +16,73 @@ interface MermaidDiagramCardProps {
 }
 
 const FILE_TOKEN_RE = /([A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8})/g;
+
+/**
+ * Parses Mermaid v11's `data-id="L_<SRC>_<DST>_<IDX>"` attribute into `[src, dst]`
+ * node IDs, safely handling underscores inside IDs like `DB_MONGO` or `CACHE_REDIS`.
+ */
+export function parseMermaidEdgeEndpoints(
+  edgeDataId: string,
+  knownNodeIds: Set<string>,
+): [string, string] | null {
+  if (!edgeDataId || knownNodeIds.size === 0) return null;
+  const trimmed = edgeDataId.trim();
+  if (!trimmed.startsWith("L_")) return null;
+  const withoutIdx = trimmed.slice(2).replace(/_\d+$/, "");
+  if (!withoutIdx) return null;
+
+  for (let i = 1; i < withoutIdx.length - 1; i++) {
+    if (withoutIdx[i] !== "_") continue;
+    const left = withoutIdx.slice(0, i);
+    const right = withoutIdx.slice(i + 1);
+    if (knownNodeIds.has(left) && knownNodeIds.has(right)) {
+      return [left, right];
+    }
+  }
+  return null;
+}
+
+/**
+ * Repairs common Mermaid syntax defects produced by LLMs before rendering, such as:
+ * - Unquoted rectangular labels containing nested brackets (e.g. `FE[Shell<br/>[src/app.tsx]]`)
+ * - Unicode right-arrows (`→`) instead of `-->`
+ * - Accidental fenced ```mermaid wrappers
+ */
+export function sanitizeMermaidSyntax(raw: string): string {
+  let text = (raw || "").trim();
+  if (!text) return "";
+
+  if (text.startsWith("```")) {
+    const lines = text.split("\n").slice(1);
+    if (lines.length > 0 && lines[lines.length - 1].trim().startsWith("```")) {
+      lines.pop();
+    }
+    text = lines.join("\n").trim();
+  }
+
+  const nodeDeclRe = /^(\s*)([A-Za-z][A-Za-z0-9_-]*)\[(?!\[|\(|")(.*?)\]\s*$/;
+  const fixedLines = text.split("\n").map((rawLine) => {
+    const line = rawLine.replace(/\u2192/g, "-->").replace(/\u2014|\u2013/g, "-");
+    const trimmed = line.trimStart();
+    if (
+      trimmed.startsWith("classDef ") ||
+      trimmed.startsWith("class ") ||
+      trimmed.startsWith("style ") ||
+      trimmed.startsWith("subgraph ")
+    ) {
+      return line;
+    }
+    const m = line.match(nodeDeclRe);
+    if (m) {
+      const [, indent, nid, innerLabel] = m;
+      const safeLabel = innerLabel.replace(/"/g, "'").trim();
+      return `${indent}${nid}["${safeLabel}"]`;
+    }
+    return line;
+  });
+
+  return fixedLines.join("\n").trim();
+}
 
 /**
  * Resolves a clicked Mermaid node's visible label text (e.g. "App Router [App.jsx]"
@@ -89,6 +158,7 @@ export function resolveDiagramFilePath(
  */
 export function MermaidDiagramCard({
   chart,
+  fallbackChart = null,
   title = "System Architecture",
   theme = "light",
   compact = false,
@@ -101,6 +171,9 @@ export function MermaidDiagramCard({
   const isLight = theme === "light";
 
   const [svgMarkup, setSvgMarkup] = useState<string | null>(null);
+  const [activeChartSource, setActiveChartSource] = useState<string>(() =>
+    sanitizeMermaidSyntax(chart),
+  );
   const [svgNaturalSize, setSvgNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
 
@@ -118,6 +191,11 @@ export function MermaidDiagramCard({
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
   const [clickableCount, setClickableCount] = useState(0);
+  const [hoveredNode, setHoveredNode] = useState<{
+    title: string;
+    filePath: string | null;
+    connections: number;
+  } | null>(null);
 
   const inlineViewportRef = useRef<HTMLDivElement>(null);
   const inlineSvgRef = useRef<HTMLDivElement>(null);
@@ -133,8 +211,11 @@ export function MermaidDiagramCard({
     setRenderError(null);
     setClickableCount(0);
 
-    const trimmed = chart.trim();
-    if (!trimmed) {
+    const primaryCandidate = sanitizeMermaidSyntax(chart);
+    const fallbackCandidate = fallbackChart ? sanitizeMermaidSyntax(fallbackChart) : "";
+    setActiveChartSource(primaryCandidate || fallbackCandidate);
+
+    if (!primaryCandidate && !fallbackCandidate) {
       setRenderError("Empty diagram definition.");
       return;
     }
@@ -150,8 +231,8 @@ export function MermaidDiagramCard({
             useMaxWidth: false,
             htmlLabels: true,
             curve: "stepAfter",
-            nodeSpacing: 42,
-            rankSpacing: 56,
+            nodeSpacing: 36,
+            rankSpacing: 52,
             padding: 16,
           },
           themeVariables: isLight
@@ -186,9 +267,22 @@ export function MermaidDiagramCard({
         });
 
         const renderId = `devlens-mmd-${reactId}-${isLight ? "l" : "d"}`;
-        const result = await instance.render(renderId, trimmed);
-        if (!cancelled) {
-          setSvgMarkup(result.svg);
+        try {
+          const result = await instance.render(renderId, primaryCandidate || fallbackCandidate);
+          if (!cancelled) {
+            setActiveChartSource(primaryCandidate || fallbackCandidate);
+            setSvgMarkup(result.svg);
+          }
+        } catch (primaryErr) {
+          if (fallbackCandidate && fallbackCandidate !== primaryCandidate) {
+            const fallbackResult = await instance.render(`${renderId}-fb`, fallbackCandidate);
+            if (!cancelled) {
+              setActiveChartSource(fallbackCandidate);
+              setSvgMarkup(fallbackResult.svg);
+            }
+          } else {
+            throw primaryErr;
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -200,7 +294,7 @@ export function MermaidDiagramCard({
     return () => {
       cancelled = true;
     };
-  }, [chart, isLight, reactId]);
+  }, [chart, fallbackChart, isLight, reactId]);
 
   // Measure rendered SVG natural viewBox size so inline scroll/zoom stays crisp and never squished
   useEffect(() => {
@@ -248,50 +342,210 @@ export function MermaidDiagramCard({
     return () => cancelAnimationFrame(raf);
   }, [svgNaturalSize, inlineFit, inlineSource]);
 
-  // Enhance rendered Mermaid SVG nodes with click-to-open-file behavior
+  // Enhance rendered Mermaid SVG nodes with pastel card polish, hover route highlighting, and click-to-open-file
   const wireClickableNodes = useCallback(
     (container: HTMLDivElement | null, closeModalOnClick: boolean): number => {
-      if (!container || !onSelectFile || knownFiles.length === 0) return 0;
-      const nodes = container.querySelectorAll<SVGGElement>("g.node");
+      if (!container) return 0;
+      const svgEl = container.querySelector<SVGSVGElement>("svg");
+      if (!svgEl) return 0;
+
+      const nodes = Array.from(container.querySelectorAll<SVGGElement>("g.node"));
+      const knownNodeIds = new Set<string>();
+      const nodeElById = new Map<string, SVGGElement>();
+      const nodeMetaById = new Map<string, { title: string; filePath: string | null }>();
       let count = 0;
 
+      // Inject a bright purple arrowhead marker so highlighted routes get purple arrow tips
+      const activeMarkerId = `devlens-active-arrow-${reactId}-${closeModalOnClick ? "m" : "i"}`;
+      let defs = svgEl.querySelector("defs");
+      if (!defs) {
+        defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+        svgEl.insertBefore(defs, svgEl.firstChild);
+      }
+      if (!svgEl.querySelector(`#${activeMarkerId}`)) {
+        const marker = document.createElementNS("http://www.w3.org/2000/svg", "marker");
+        marker.setAttribute("id", activeMarkerId);
+        marker.setAttribute("viewBox", "0 0 10 10");
+        marker.setAttribute("refX", "8");
+        marker.setAttribute("refY", "5");
+        marker.setAttribute("markerWidth", "6.5");
+        marker.setAttribute("markerHeight", "6.5");
+        marker.setAttribute("orient", "auto-start-reverse");
+        const arrowPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        arrowPath.setAttribute("d", "M 0 1 L 10 5 L 0 9 z");
+        arrowPath.setAttribute("fill", isLight ? "#7c3aed" : "#a78bfa");
+        marker.appendChild(arrowPath);
+        defs.appendChild(marker);
+      }
+
+      // 1. Polish SVG card geometry & GitDiagram two-line typography first
+      container.querySelectorAll<SVGRectElement>("g.cluster > rect").forEach((r) => {
+        r.setAttribute("rx", "14");
+        r.setAttribute("ry", "14");
+      });
+      container.querySelectorAll<SVGRectElement>("g.node rect").forEach((r) => {
+        r.setAttribute("rx", "9");
+        r.setAttribute("ry", "9");
+      });
+      container.querySelectorAll<HTMLElement>(".nodeLabel p, .nodeLabel span").forEach((el) => {
+        if (el.dataset.devlensFormatted) return;
+        const html = el.innerHTML;
+        if (html.includes("<br")) {
+          const parts = html.split(/<br\s*\/?>/i);
+          if (parts.length >= 2) {
+            const titleText = parts[0].trim();
+            const fileText = parts
+              .slice(1)
+              .join(" ")
+              .trim()
+              .replace(/^\[(.*)\]$/, "$1");
+            el.innerHTML = `<span class="devlens-node-title">${titleText}</span><br/><span class="devlens-node-file">${fileText}</span>`;
+            el.dataset.devlensFormatted = "1";
+          }
+        }
+      });
+
+      // 2. Collect node IDs, click handlers, and metadata
       nodes.forEach((nodeEl) => {
+        const idMatch = (nodeEl.id || "").match(/flowchart-(.+)-\d+$/);
+        const nodeId = idMatch?.[1] || nodeEl.getAttribute("data-id") || null;
         const rawText = (nodeEl.textContent || "").replace(/\s+/g, " ").trim();
-        const resolved = resolveDiagramFilePath(rawText, knownFiles);
-        if (!resolved) return;
+        const titleSpan = nodeEl.querySelector<HTMLElement>(".devlens-node-title");
+        const displayTitle = titleSpan?.textContent?.trim() || rawText;
+        const resolved =
+          onSelectFile && knownFiles.length > 0
+            ? resolveDiagramFilePath(rawText, knownFiles)
+            : null;
 
-        count += 1;
-        nodeEl.classList.add("devlens-clickable-node");
-        nodeEl.setAttribute("data-file-path", resolved);
-        nodeEl.setAttribute("role", "button");
-        nodeEl.setAttribute("tabindex", "0");
-        nodeEl.setAttribute("aria-label", `Open ${resolved}`);
-
-        if (!nodeEl.querySelector("title")) {
-          const titleEl = document.createElementNS("http://www.w3.org/2000/svg", "title");
-          titleEl.textContent = `Open ${resolved}`;
-          nodeEl.insertBefore(titleEl, nodeEl.firstChild);
+        if (nodeId) {
+          knownNodeIds.add(nodeId);
+          nodeElById.set(nodeId, nodeEl);
+          nodeMetaById.set(nodeId, { title: displayTitle, filePath: resolved });
         }
 
-        const triggerOpen = (evt: Event) => {
-          if (dragDistanceRef.current > 6) return;
-          evt.stopPropagation();
-          if (closeModalOnClick) setIsZoomOpen(false);
-          onSelectFile(resolved);
-        };
+        if (resolved && onSelectFile) {
+          count += 1;
+          nodeEl.classList.add("devlens-clickable-node");
+          nodeEl.setAttribute("data-file-path", resolved);
+          nodeEl.setAttribute("role", "button");
+          nodeEl.setAttribute("tabindex", "0");
+          nodeEl.setAttribute("aria-label", `Open ${resolved}`);
 
-        nodeEl.onclick = triggerOpen;
-        nodeEl.onkeydown = (e: KeyboardEvent) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            triggerOpen(e);
+          if (!nodeEl.querySelector("title")) {
+            const titleEl = document.createElementNS("http://www.w3.org/2000/svg", "title");
+            titleEl.textContent = `Open ${resolved}`;
+            nodeEl.insertBefore(titleEl, nodeEl.firstChild);
           }
-        };
+
+          const triggerOpen = (evt: Event) => {
+            if (dragDistanceRef.current > 6) return;
+            evt.stopPropagation();
+            if (closeModalOnClick) setIsZoomOpen(false);
+            onSelectFile(resolved);
+          };
+
+          nodeEl.onclick = triggerOpen;
+          nodeEl.onkeydown = (e: KeyboardEvent) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              triggerOpen(e);
+            }
+          };
+        }
+      });
+
+      // 3. Index all rendered edges & edge labels by endpoints for instant O(E) hover highlighting
+      const edgeEntries: Array<{
+        pathEl: SVGPathElement;
+        labelEl: SVGGElement | null;
+        src: string;
+        dst: string;
+        origMarkerEnd: string | null;
+      }> = [];
+
+      const edgeLabelMap = new Map<string, SVGGElement>();
+      container.querySelectorAll<SVGGElement>("g.edgeLabel").forEach((lblGroup) => {
+        const inner = lblGroup.querySelector<SVGGElement>("[data-id]");
+        const eid = inner?.getAttribute("data-id");
+        if (eid) edgeLabelMap.set(eid, lblGroup);
+      });
+
+      container.querySelectorAll<SVGPathElement>("path.flowchart-link").forEach((pathEl) => {
+        const eid = pathEl.getAttribute("data-id") || "";
+        const endpoints = parseMermaidEdgeEndpoints(eid, knownNodeIds);
+        if (!endpoints) return;
+        const origMarker =
+          pathEl.dataset.origMarkerEnd ?? pathEl.getAttribute("marker-end") ?? "";
+        pathEl.dataset.origMarkerEnd = origMarker;
+        edgeEntries.push({
+          pathEl,
+          labelEl: edgeLabelMap.get(eid) ?? null,
+          src: endpoints[0],
+          dst: endpoints[1],
+          origMarkerEnd: origMarker || null,
+        });
+      });
+
+      const clearHoverHighlight = () => {
+        svgEl.classList.remove("devlens-has-hover");
+        nodes.forEach((n) => {
+          n.classList.remove("devlens-node-hovered", "devlens-node-neighbor");
+        });
+        edgeEntries.forEach(({ pathEl, labelEl, origMarkerEnd }) => {
+          pathEl.classList.remove("devlens-edge-active");
+          if (origMarkerEnd) {
+            pathEl.setAttribute("marker-end", origMarkerEnd);
+          } else {
+            pathEl.removeAttribute("marker-end");
+          }
+          labelEl?.classList.remove("devlens-edge-label-active");
+        });
+        setHoveredNode(null);
+      };
+
+      const applyHoverHighlight = (activeId: string) => {
+        clearHoverHighlight();
+        const activeEl = nodeElById.get(activeId);
+        if (!activeEl) return;
+
+        svgEl.classList.add("devlens-has-hover");
+        activeEl.classList.add("devlens-node-hovered");
+
+        let connCount = 0;
+        edgeEntries.forEach(({ pathEl, labelEl, src, dst }) => {
+          if (src === activeId || dst === activeId) {
+            connCount += 1;
+            pathEl.classList.add("devlens-edge-active");
+            if (pathEl.dataset.origMarkerEnd) {
+              pathEl.setAttribute("marker-end", `url(#${activeMarkerId})`);
+            }
+            labelEl?.classList.add("devlens-edge-label-active");
+            const otherId = src === activeId ? dst : src;
+            nodeElById.get(otherId)?.classList.add("devlens-node-neighbor");
+          }
+        });
+
+        const meta = nodeMetaById.get(activeId);
+        if (meta) {
+          setHoveredNode({
+            title: meta.title,
+            filePath: meta.filePath,
+            connections: connCount,
+          });
+        }
+      };
+
+      // 4. Attach hover & keyboard focus listeners to every node in the diagram
+      nodeElById.forEach((nodeEl, nodeId) => {
+        nodeEl.onmouseenter = () => applyHoverHighlight(nodeId);
+        nodeEl.onmouseleave = () => clearHoverHighlight();
+        nodeEl.onfocus = () => applyHoverHighlight(nodeId);
+        nodeEl.onblur = () => clearHoverHighlight();
       });
 
       return count;
     },
-    [knownFiles, onSelectFile],
+    [isLight, knownFiles, onSelectFile, reactId],
   );
 
   useEffect(() => {
@@ -373,10 +627,10 @@ export function MermaidDiagramCard({
   );
 
   const handleCopySource = useCallback(() => {
-    navigator.clipboard.writeText(chart);
+    navigator.clipboard.writeText(activeChartSource || chart);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
-  }, [chart]);
+  }, [activeChartSource, chart]);
 
   const slugTitle =
     title
@@ -488,9 +742,81 @@ export function MermaidDiagramCard({
   return (
     <>
       <style>{`
+        .devlens-mermaid-svg g.node rect,
+        .devlens-mermaid-svg g.node circle,
+        .devlens-mermaid-svg g.node path.basic {
+          filter: drop-shadow(0 2px 6px ${isLight ? "rgba(15, 23, 42, 0.08)" : "rgba(0, 0, 0, 0.35)"});
+        }
+        .devlens-mermaid-svg g.cluster > rect {
+          rx: 14px;
+          ry: 14px;
+        }
+        .devlens-mermaid-svg .cluster-label span,
+        .devlens-mermaid-svg .cluster-label p {
+          font-family: var(--mf-mono, ui-monospace, monospace) !important;
+          font-size: 11px !important;
+          font-weight: 600 !important;
+          letter-spacing: 0.06em !important;
+          text-transform: uppercase !important;
+        }
+        .devlens-mermaid-svg .devlens-node-title {
+          font-weight: 600;
+          font-size: 12.5px;
+          color: ${isLight ? "#0f172a" : "#f4f4f5"};
+        }
+        .devlens-mermaid-svg .devlens-node-file {
+          font-family: var(--mf-mono, ui-monospace, monospace);
+          font-size: 10.5px;
+          color: ${isLight ? "#475569" : "#94a3b8"};
+        }
+        .devlens-mermaid-svg .edgePath path,
+        .devlens-mermaid-svg .flowchart-link {
+          stroke-linejoin: round !important;
+          stroke-linecap: round !important;
+          transition: opacity 0.16s ease, stroke 0.16s ease, stroke-width 0.16s ease;
+        }
+        .devlens-mermaid-svg .edgeLabel {
+          font-family: var(--mf-mono, ui-monospace, monospace) !important;
+          font-size: 10.5px !important;
+          transition: opacity 0.16s ease, color 0.16s ease;
+        }
+        .devlens-mermaid-svg g.node {
+          transition: opacity 0.16s ease, filter 0.16s ease;
+        }
+        .devlens-mermaid-svg svg.devlens-has-hover g.node {
+          opacity: 0.38;
+        }
+        .devlens-mermaid-svg svg.devlens-has-hover g.node.devlens-node-neighbor {
+          opacity: 1;
+        }
+        .devlens-mermaid-svg svg.devlens-has-hover g.node.devlens-node-hovered {
+          opacity: 1;
+        }
+        .devlens-mermaid-svg svg.devlens-has-hover g.node.devlens-node-hovered rect,
+        .devlens-mermaid-svg svg.devlens-has-hover g.node.devlens-node-hovered circle,
+        .devlens-mermaid-svg svg.devlens-has-hover g.node.devlens-node-hovered path.basic {
+          stroke: ${isLight ? "#7c3aed" : "#a78bfa"} !important;
+          stroke-width: 2.25px !important;
+          filter: drop-shadow(0 4px 12px ${isLight ? "rgba(124, 58, 237, 0.25)" : "rgba(167, 139, 250, 0.35)"}) !important;
+        }
+        .devlens-mermaid-svg svg.devlens-has-hover path.flowchart-link {
+          opacity: 0.2;
+        }
+        .devlens-mermaid-svg svg.devlens-has-hover path.flowchart-link.devlens-edge-active {
+          opacity: 1 !important;
+          stroke: ${isLight ? "#7c3aed" : "#a78bfa"} !important;
+          stroke-width: 2.5px !important;
+        }
+        .devlens-mermaid-svg svg.devlens-has-hover g.edgeLabel {
+          opacity: 0.22;
+        }
+        .devlens-mermaid-svg svg.devlens-has-hover g.edgeLabel.devlens-edge-label-active {
+          opacity: 1 !important;
+          font-weight: 600 !important;
+          color: ${isLight ? "#5b21b6" : "#ddd6fe"} !important;
+        }
         .devlens-mermaid-svg g.devlens-clickable-node {
           cursor: pointer;
-          transition: filter 0.15s ease, opacity 0.15s ease;
         }
         .devlens-mermaid-svg g.devlens-clickable-node:hover {
           filter: drop-shadow(0 0 6px ${isLight ? "rgba(37, 99, 235, 0.45)" : "rgba(96, 165, 250, 0.55)"});
@@ -564,21 +890,40 @@ export function MermaidDiagramCard({
               >
                 {title}
               </span>
-              {clickableCount > 0 && !inlineSource && (
+              {hoveredNode && !inlineSource ? (
                 <span
                   style={{
                     fontFamily: "var(--mf-mono, monospace)",
-                    fontSize: "0.6875rem",
-                    color: isLight ? "#1d4ed8" : "#93c5fd",
-                    backgroundColor: isLight ? "#eff6ff" : "rgba(59, 130, 246, 0.14)",
-                    border: `1px solid ${isLight ? "#bfdbfe" : "rgba(96, 165, 250, 0.3)"}`,
+                    fontSize: "0.7rem",
+                    color: isLight ? "#5b21b6" : "#ddd6fe",
+                    backgroundColor: isLight ? "#f5f3ff" : "rgba(124, 58, 237, 0.2)",
+                    border: `1px solid ${isLight ? "#c4b5fd" : "rgba(167, 139, 250, 0.4)"}`,
                     borderRadius: 999,
-                    padding: "2px 8px",
+                    padding: "2px 10px",
                     whiteSpace: "nowrap",
                   }}
                 >
-                  Click any node to open file
+                  <strong>{hoveredNode.title}</strong>
+                  {hoveredNode.filePath ? `  ${hoveredNode.filePath} ↗` : `  (${hoveredNode.connections} routes)`}
                 </span>
+              ) : (
+                clickableCount > 0 &&
+                !inlineSource && (
+                  <span
+                    style={{
+                      fontFamily: "var(--mf-mono, monospace)",
+                      fontSize: "0.6875rem",
+                      color: isLight ? "#1d4ed8" : "#93c5fd",
+                      backgroundColor: isLight ? "#eff6ff" : "rgba(59, 130, 246, 0.14)",
+                      border: `1px solid ${isLight ? "#bfdbfe" : "rgba(96, 165, 250, 0.3)"}`,
+                      borderRadius: 999,
+                      padding: "2px 8px",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    Hover to trace routes · Click any node to open file
+                  </span>
+                )
               )}
             </div>
 
@@ -740,7 +1085,7 @@ export function MermaidDiagramCard({
                 overflowX: "auto",
               }}
             >
-              <code>{chart}</code>
+              <code>{activeChartSource || chart}</code>
             </pre>
           ) : svgMarkup ? (
             <div
@@ -781,7 +1126,7 @@ export function MermaidDiagramCard({
                   overflowX: "auto",
                 }}
               >
-                <code>{chart}</code>
+                <code>{activeChartSource || chart}</code>
               </pre>
             </div>
           ) : (
@@ -821,9 +1166,45 @@ export function MermaidDiagramCard({
           </div>
         )}
 
-        {/* Full-Canvas Floating Bottom Controls (matches Main Studio HUD) */}
+        {/* Full-Canvas Floating Controls & Hover Inspector Pill (matches Main Studio HUD) */}
         {fullCanvas && (
           <>
+            {hoveredNode && !inlineSource && (
+              <div
+                style={{
+                  position: "absolute",
+                  top: 20,
+                  right: 20,
+                  padding: "7px 14px",
+                  borderRadius: 999,
+                  backgroundColor: isLight ? "rgba(255, 255, 255, 0.96)" : "rgba(20, 20, 26, 0.94)",
+                  border: `1px solid ${isLight ? "#c4b5fd" : "rgba(167, 139, 250, 0.45)"}`,
+                  boxShadow: isLight
+                    ? "0 4px 16px rgba(124, 58, 237, 0.12)"
+                    : "0 6px 20px rgba(0, 0, 0, 0.5)",
+                  fontFamily: "var(--mf-mono, monospace)",
+                  fontSize: "0.75rem",
+                  color: primaryText,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 8,
+                  pointerEvents: "none",
+                  zIndex: 25,
+                }}
+              >
+                <strong style={{ fontWeight: 600 }}>{hoveredNode.title}</strong>
+                {hoveredNode.filePath ? (
+                  <span style={{ color: isLight ? "#6d28d9" : "#c4b5fd" }}>
+                    {hoveredNode.filePath} ↗
+                  </span>
+                ) : (
+                  <span style={{ color: mutedText }}>
+                    {hoveredNode.connections} connected route{hoveredNode.connections === 1 ? "" : "s"}
+                  </span>
+                )}
+              </div>
+            )}
+
             {clickableCount > 0 && !inlineSource && (
               <div
                 style={{
@@ -1141,7 +1522,7 @@ export function MermaidDiagramCard({
                     overflowX: "auto",
                   }}
                 >
-                  <code>{chart}</code>
+                  <code>{activeChartSource || chart}</code>
                 </pre>
               ) : (
                 <div

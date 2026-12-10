@@ -443,22 +443,488 @@ export function buildClientMermaidFallback(graphData?: GraphData | null): string
   return lines.length >= 3 ? lines.join("\n") : null;
 }
 
+function isRichLayeredMermaid(code: string): boolean {
+  const lines = code.split("\n");
+  const edgeCount = lines.filter((l) => /(-->|-\.->|==>)/.test(l)).length;
+  const sgCount = lines.filter((l) => /^\s*subgraph\b/.test(l)).length;
+  return sgCount >= 1 && edgeCount >= 6;
+}
+
+function humanizeClientComponentRole(filePath: string): string {
+  const norm = filePath.replace(/\\/g, "/");
+  const parts = norm.split("/").filter(Boolean);
+  if (parts.length === 0) return "Module";
+  const base = parts[parts.length - 1];
+  const dotIdx = base.lastIndexOf(".");
+  const stem = dotIdx > 0 ? base.slice(0, dotIdx) : base;
+  const parent = parts.length >= 2 ? parts[parts.length - 2] : "";
+  const stemL = stem.toLowerCase();
+  const parentL = parent.toLowerCase();
+
+  if (["index", "main", "app", "page", "route", "server", "__init__", "mod", "lib"].includes(stemL)) {
+    if (stemL === "app" && /\.(jsx|tsx|vue|svelte)$/i.test(base)) return "App Router";
+    if (stemL === "main" && ["app", "src", "backend", "server"].includes(parentL)) {
+      return parentL === "src" ? "App Entry" : "API Entry";
+    }
+    if (stemL === "server") return "HTTP Server";
+    if (stemL === "page" && parent) {
+      const clean = parent.replace(/[\[\]()_-]+/g, " ").trim();
+      return clean ? `${clean.replace(/\b\w/g, (c) => c.toUpperCase())} Page` : "Page View";
+    }
+    if (stemL === "route" && parent) {
+      const clean = parent.replace(/[\[\]()_-]+/g, " ").trim();
+      return clean ? `${clean.replace(/\b\w/g, (c) => c.toUpperCase())} Route` : "API Route";
+    }
+    if (parent && !["src", "app", "lib"].includes(parentL)) {
+      const clean = parent.replace(/[_-]+/g, " ").trim().replace(/\b\w/g, (c) => c.toUpperCase());
+      return ["index", "main", "__init__"].includes(stemL) ? `${clean} Entry` : clean;
+    }
+    return "Application Entry";
+  }
+
+  if (stem.startsWith("use") && stem.length > 3 && /[A-Z]/.test(stem[3])) {
+    const hookWords = stem.slice(3).replace(/([a-z0-9])([A-Z])/g, "$1 $2").trim();
+    return sanitizeMermaidLabel(`${hookWords} Hook`.slice(0, 32));
+  }
+
+  const acronyms: Record<string, string> = {
+    api: "API",
+    ui: "UI",
+    db: "DB",
+    ws: "WS",
+    ast: "AST",
+    rag: "RAG",
+    llm: "LLM",
+    jwt: "JWT",
+    auth: "Auth",
+    apm: "APM",
+    cli: "CLI",
+    sdk: "SDK",
+  };
+  const words = stem
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_.-]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => acronyms[w.toLowerCase()] ?? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(" ");
+
+  return sanitizeMermaidLabel((words || base).slice(0, 32));
+}
+
+function classifyClientArchLayer(filePath: string): [string, string, string] {
+  const norm = filePath.replace(/\\/g, "/").toLowerCase();
+  const parts = norm.split("/").filter(Boolean);
+  const base = parts[parts.length - 1] || norm;
+  const dotIdx = base.lastIndexOf(".");
+  const ext = dotIdx > 0 ? base.slice(dotIdx) : "";
+  const dirs = parts.slice(0, -1);
+
+  const isFrontendExt = [".jsx", ".tsx", ".vue", ".svelte"].includes(ext);
+  const isFrontendDir = dirs.some((s) =>
+    ["client", "frontend", "web", "dashboard", "ui", "pages", "views", "components", "hooks", "context", "contexts", "routes"].includes(s),
+  );
+  const isBackendDir = dirs.some((s) =>
+    ["backend", "server", "api", "collector", "worker", "workers", "tasks", "controllers", "routers", "middleware", "services", "models", "schemas", "db", "database", "rag", "agent", "core"].includes(s),
+  );
+
+  if (isBackendDir && !isFrontendExt) {
+    if (
+      dirs.some((s) => ["models", "schemas", "db", "database", "rag", "vector", "tasks", "worker", "workers", "agent", "core"].includes(s)) ||
+      /(model|schema|db|database|store|worker|task|agent|graph|embed|chunk|ingest|seed|queue)/.test(base)
+    ) {
+      return ["core_data", "Core Logic and Data Layer", "core"];
+    }
+    return ["backend_api", "Backend API and Services", "backend"];
+  }
+
+  if (isFrontendExt || isFrontendDir || (parts[0] === "src" && [".ts", ".tsx", ".js", ".jsx"].includes(ext))) {
+    if (/(auth|login|signup|app\.|router|layout|home|landing|dashboard|nav|toast|provider|context|lib\/|api\.)/.test(norm)) {
+      return ["frontend_shell", "Frontend Shell and Routing", "frontend"];
+    }
+    return ["feature_ui", "Interactive Workspace UI", "feature"];
+  }
+
+  if (parts.length >= 2) {
+    const top = parts[0];
+    const title = top.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    return [`dir_${top}`, `${title} Subsystem`, "backend"];
+  }
+
+  return ["core_root", "Core Application Modules", "core"];
+}
+
+function inferClientEdgeVerb(src: string, dst: string): string {
+  const s = src.replace(/\\/g, "/").toLowerCase();
+  const d = dst.replace(/\\/g, "/").toLowerCase();
+  const sParts = s.split("/").filter(Boolean);
+  const dParts = d.split("/").filter(Boolean);
+  const sBase = sParts[sParts.length - 1] || s;
+  const dBase = dParts[dParts.length - 1] || d;
+  const dDirs = dParts.slice(0, -1);
+
+  if (/(model|schema|database|db\.|prisma|mongoose|vector_store|influx)/.test(dBase) || dDirs.some((seg) => ["models", "schemas", "db", "database"].includes(seg))) {
+    return "persists to";
+  }
+  if (/(app\.|router|layout|server|index|main)/.test(sBase) || s.includes("routes/")) {
+    if (/(page|home|dashboard|room|login|signup|view)/.test(dBase) || dDirs.some((seg) => ["pages", "views", "routes", "routers"].includes(seg))) {
+      return "routes to";
+    }
+  }
+  if (/(context|provider|store|state|hook|auth)/.test(dBase) || dDirs.some((seg) => ["context", "contexts", "hooks", "stores", "state"].includes(seg))) {
+    return "uses";
+  }
+  if (/(api\.|client|socket|ws\.|fetch|service|routes|router)/.test(dBase) || dDirs.some((seg) => ["api", "services", "routers", "controllers"].includes(seg))) {
+    return /(app\.|router|main|index|server)/.test(sBase) ? "routes to" : "calls";
+  }
+  if (/(component|modal|drawer|panel|canvas|table|chart|card|editor|chat|board|bar|hero|toast|logo|tour|diagram|view)/.test(dBase) || dDirs.some((seg) => ["components", "widgets"].includes(seg)) || /\.(jsx|tsx|vue|svelte)$/.test(dBase)) {
+    return "renders";
+  }
+  if (/(worker|task|agent|engine|builder|extractor|parser|processor)/.test(dBase)) {
+    return "delegates to";
+  }
+  return "uses";
+}
+
 /**
- * Extracts the primary Mermaid architecture diagram from generated Onboarding Docs markdown,
- * falling back to a client-generated Mermaid graph from `graphData` when docs are not yet loaded.
+ * Builds a complete, strictly vertical top-to-bottom GitDiagram-style Mermaid `flowchart TD`
+ * directly from verified AST graph nodes and edges. Enforces vertical tier stacking so layers
+ * flow downward cleanly instead of stretching wide horizontally.
+ */
+export function buildCompleteVerticalGitDiagram(graphData?: GraphData | null): string | null {
+  if (!graphData?.nodes || graphData.nodes.length === 0) return null;
+
+  const isTestPath = (p: string) =>
+    /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[a-z]+$|test_[^/]+\.py$/i.test(p);
+
+  const nodeById = new Map<string, (typeof graphData.nodes)[number]>();
+  for (const n of graphData.nodes) {
+    nodeById.set(n.id, n);
+  }
+
+  const allEdges: Array<[string, string]> = [];
+  const seenEdges = new Set<string>();
+  const outDeg = new Map<string, number>();
+  const inDeg = new Map<string, number>();
+  const outgoing = new Map<string, string[]>();
+  const incoming = new Map<string, string[]>();
+
+  for (const e of graphData.edges ?? []) {
+    const rawSrc = Array.isArray(e) ? e[0] : (e as unknown as { source: string }).source;
+    const rawTgt = Array.isArray(e) ? e[1] : (e as unknown as { target: string }).target;
+    if (!rawSrc || !rawTgt || rawSrc === rawTgt) continue;
+    const srcNode = nodeById.get(rawSrc);
+    const tgtNode = nodeById.get(rawTgt);
+    const srcPath = (srcNode?.path || srcNode?.label || rawSrc).replace(/\\/g, "/");
+    const tgtPath = (tgtNode?.path || tgtNode?.label || rawTgt).replace(/\\/g, "/");
+    if (!isArchSourcePath(srcPath) || !isArchSourcePath(tgtPath)) continue;
+    if (isTestPath(srcPath) || isTestPath(tgtPath)) continue;
+    const key = `${srcPath}->${tgtPath}`;
+    if (seenEdges.has(key)) continue;
+    seenEdges.add(key);
+    allEdges.push([srcPath, tgtPath]);
+    outDeg.set(srcPath, (outDeg.get(srcPath) ?? 0) + 1);
+    inDeg.set(tgtPath, (inDeg.get(tgtPath) ?? 0) + 1);
+    outgoing.set(srcPath, [...(outgoing.get(srcPath) ?? []), tgtPath]);
+    incoming.set(tgtPath, [...(incoming.get(tgtPath) ?? []), srcPath]);
+  }
+
+  if (allEdges.length === 0) {
+    return buildClientMermaidFallback(graphData);
+  }
+
+  const maxNodes = 20;
+  const selected: string[] = [];
+  const selectedSet = new Set<string>();
+  const addPath = (p: string) => {
+    if (!selectedSet.has(p) && selected.length < maxNodes) {
+      selectedSet.add(p);
+      selected.push(p);
+    }
+  };
+
+  // Seed with entry points and high-connectivity hubs
+  const connectedSourceNodes = graphData.nodes
+    .map((n) => ({ node: n, path: (n.path || n.label || n.id).replace(/\\/g, "/") }))
+    .filter(({ path }) => (outDeg.get(path) ?? 0) + (inDeg.get(path) ?? 0) > 0)
+    .sort((a, b) => {
+      const aEntry = a.node.is_entry ? 1 : 0;
+      const bEntry = b.node.is_entry ? 1 : 0;
+      if (bEntry !== aEntry) return bEntry - aEntry;
+      const aScore = (outDeg.get(a.path) ?? 0) + (inDeg.get(a.path) ?? 0) * 2;
+      const bScore = (outDeg.get(b.path) ?? 0) + (inDeg.get(b.path) ?? 0) * 2;
+      return bScore - aScore;
+    });
+
+  for (const { path } of connectedSourceNodes.slice(0, 6)) {
+    addPath(path);
+  }
+
+  // Expand 1 hop out from seeded nodes
+  for (const seed of [...selected]) {
+    const targets = [...(outgoing.get(seed) ?? [])]
+      .sort((a, b) => (inDeg.get(b) ?? 0) + (outDeg.get(b) ?? 0) - ((inDeg.get(a) ?? 0) + (outDeg.get(a) ?? 0)))
+      .slice(0, 3);
+    for (const t of targets) addPath(t);
+  }
+
+  // Guarantee balanced representation across every architectural layer
+  const representedLayers = new Set(selected.map((p) => classifyClientArchLayer(p)[0]));
+  const rankedEdges = [...allEdges].sort(
+    (a, b) => (inDeg.get(b[1]) ?? 0) + (outDeg.get(b[0]) ?? 0) - ((inDeg.get(a[1]) ?? 0) + (outDeg.get(a[0]) ?? 0)),
+  );
+  for (const [src, dst] of rankedEdges) {
+    if (selected.length >= maxNodes) break;
+    const sLayer = classifyClientArchLayer(src)[0];
+    const dLayer = classifyClientArchLayer(dst)[0];
+    if (!representedLayers.has(sLayer) || !representedLayers.has(dLayer)) {
+      addPath(src);
+      addPath(dst);
+      representedLayers.add(sLayer);
+      representedLayers.add(dLayer);
+    }
+  }
+  for (const [src, dst] of rankedEdges) {
+    if (selected.length >= maxNodes) break;
+    addPath(src);
+    addPath(dst);
+  }
+
+  const activeEdges = allEdges
+    .filter(([src, dst]) => selectedSet.has(src) && selectedSet.has(dst))
+    .slice(0, 30);
+
+  const connectedPaths: string[] = [];
+  const connectedSet = new Set<string>();
+  for (const [src, dst] of activeEdges) {
+    if (!connectedSet.has(src)) {
+      connectedSet.add(src);
+      connectedPaths.push(src);
+    }
+    if (!connectedSet.has(dst)) {
+      connectedSet.add(dst);
+      connectedPaths.push(dst);
+    }
+  }
+
+  if (connectedPaths.length < 2) {
+    return buildClientMermaidFallback(graphData);
+  }
+
+  const baseCounts = new Map<string, number>();
+  for (const p of connectedPaths) {
+    const b = p.split("/").pop() || p;
+    baseCounts.set(b, (baseCounts.get(b) ?? 0) + 1);
+  }
+  const shortFile = (p: string) => {
+    const parts = p.split("/").filter(Boolean);
+    const base = parts[parts.length - 1] || p;
+    if ((baseCounts.get(base) ?? 0) > 1 && parts.length >= 2) {
+      return sanitizeMermaidLabel(parts.slice(-2).join("/"));
+    }
+    return sanitizeMermaidLabel(base);
+  };
+
+  // Detect real infrastructure cues from indexed repository paths
+  const allPathBlob = graphData.nodes.map((n) => (n.path || "").toLowerCase()).join(" ");
+  const externalServices: Array<[string, string, "datastore" | "external"]> = [];
+  if (/(alembic|pgvector|vector_store|database\.py|postgres|prisma|drizzle)/.test(allPathBlob)) {
+    externalServices.push(["DB_PG", "PostgreSQL / pgvector", "datastore"]);
+  } else if (/(mongoose|mongodb)/.test(allPathBlob)) {
+    externalServices.push(["DB_MONGO", "MongoDB", "datastore"]);
+  }
+  if (/(redis|celery|tasks\/|worker)/.test(allPathBlob)) {
+    externalServices.push(["CACHE_REDIS", "Redis / Queue", "datastore"]);
+  }
+  if (/(agent\/|llm|openai|gemini|rag\/)/.test(allPathBlob)) {
+    externalServices.push(["EXT_LLM", "LLM / Embedding API", "external"]);
+  }
+
+  const lines: string[] = ["flowchart TD", '    USER(("User / Client"))'];
+  const classMembers: Record<string, string[]> = {
+    actor: ["USER"],
+    frontend: [],
+    feature: [],
+    backend: [],
+    core: [],
+    datastore: [],
+    external: [],
+  };
+
+  const nodeIds = new Map<string, string>();
+  const nodeLayers = new Map<string, [string, string, string]>();
+
+  connectedPaths.forEach((p, idx) => {
+    const nid = `N${idx}`;
+    const layer = classifyClientArchLayer(p);
+    nodeIds.set(p, nid);
+    nodeLayers.set(p, layer);
+    classMembers[layer[2]].push(nid);
+  });
+
+  const layerOrder = ["frontend_shell", "feature_ui", "backend_api", "core_data", "core_root"];
+  const grouped = new Map<string, { title: string; paths: string[] }>();
+  for (const p of connectedPaths) {
+    const [lKey, lTitle] = nodeLayers.get(p)!;
+    const curr = grouped.get(lKey) ?? { title: lTitle, paths: [] };
+    curr.paths.push(p);
+    grouped.set(lKey, curr);
+  }
+
+  const orderedKeys = [
+    ...layerOrder.filter((k) => grouped.has(k)),
+    ...Array.from(grouped.keys()).filter((k) => !layerOrder.includes(k)),
+  ];
+
+  const subgraphStyles: Array<[string, string]> = [];
+  const tierTopNodes: string[] = [];
+  const tierBottomNodes: string[] = [];
+
+  orderedKeys.forEach((gKey, gIdx) => {
+    const group = grouped.get(gKey)!;
+    const sgId = `SG_${gIdx}`;
+    subgraphStyles.push([sgId, gKey]);
+    lines.push(`    subgraph ${sgId}["${sanitizeMermaidLabel(group.title)}"]`);
+    lines.push("        direction TB");
+    for (const p of group.paths) {
+      const role = humanizeClientComponentRole(p);
+      lines.push(`        ${nodeIds.get(p)}["${role}<br/>[${shortFile(p)}]"]`);
+    }
+    lines.push("    end");
+
+    const topSorted = [...group.paths].sort(
+      (a, b) => (outDeg.get(b) ?? 0) - (outDeg.get(a) ?? 0) || (inDeg.get(a) ?? 0) - (inDeg.get(b) ?? 0),
+    );
+    const botSorted = [...group.paths].sort(
+      (a, b) => (outDeg.get(a) ?? 0) - (outDeg.get(b) ?? 0) || (inDeg.get(b) ?? 0) - (inDeg.get(a) ?? 0),
+    );
+    tierTopNodes.push(nodeIds.get(topSorted[0])!);
+    tierBottomNodes.push(nodeIds.get(botSorted[0])!);
+  });
+
+  if (externalServices.length > 0) {
+    const extSg = `SG_${orderedKeys.length}`;
+    subgraphStyles.push([extSg, "external"]);
+    lines.push(`    subgraph ${extSg}["External Services and Storage"]`);
+    lines.push("        direction LR");
+    for (const [svcId, svcLabel, svcCls] of externalServices) {
+      if (svcCls === "datastore") {
+        lines.push(`        ${svcId}[("${svcLabel}")]`);
+      } else {
+        lines.push(`        ${svcId}["${svcLabel}"]`);
+      }
+      classMembers[svcCls].push(svcId);
+    }
+    lines.push("    end");
+  }
+
+  const frontendPaths = connectedPaths.filter((p) => ["frontend", "feature"].includes(nodeLayers.get(p)![2]));
+  const backendPaths = connectedPaths.filter((p) => nodeLayers.get(p)![0] === "backend_api");
+  const corePaths = connectedPaths.filter((p) => nodeLayers.get(p)![0] === "core_data");
+
+  // Top actor -> primary root
+  if (frontendPaths.length > 0) {
+    const rootFe =
+      frontendPaths.find((p) => nodeLayers.get(p)![0] === "frontend_shell" && (inDeg.get(p) ?? 0) === 0) ||
+      frontendPaths.find((p) => nodeLayers.get(p)![0] === "frontend_shell") ||
+      frontendPaths[0];
+    lines.push(`    USER -.->|"opens"| ${nodeIds.get(rootFe)}`);
+  } else {
+    lines.push(`    USER -.->|"calls"| ${tierTopNodes[0]}`);
+  }
+
+  // Enforce strict vertical top-to-bottom tier stacking
+  for (let t = 0; t < tierBottomNodes.length - 1; t++) {
+    lines.push(`    ${tierBottomNodes[t]} ~~~ ${tierTopNodes[t + 1]}`);
+  }
+
+  let hasFeToBe = false;
+  for (const [src, dst] of activeEdges) {
+    const verb = inferClientEdgeVerb(src, dst);
+    lines.push(`    ${nodeIds.get(src)} -->|"${verb}"| ${nodeIds.get(dst)}`);
+    if (
+      ["frontend", "feature"].includes(nodeLayers.get(src)![2]) &&
+      ["backend", "core"].includes(nodeLayers.get(dst)![2])
+    ) {
+      hasFeToBe = true;
+    }
+  }
+
+  if (frontendPaths.length > 0 && backendPaths.length > 0 && !hasFeToBe) {
+    const bridgeFe = [...frontendPaths].sort((a, b) => {
+      const aApi = /(api\.|client|socket|authcontext)/.test(a.toLowerCase()) ? 0 : 1;
+      const bApi = /(api\.|client|socket|authcontext)/.test(b.toLowerCase()) ? 0 : 1;
+      if (aApi !== bApi) return aApi - bApi;
+      const aFeat = nodeLayers.get(a)![0] === "feature_ui" ? 0 : 1;
+      const bFeat = nodeLayers.get(b)![0] === "feature_ui" ? 0 : 1;
+      return aFeat - bFeat;
+    })[0];
+    const entryBe = [...backendPaths].sort(
+      (a, b) => (inDeg.get(a) ?? 0) - (inDeg.get(b) ?? 0) || (outDeg.get(b) ?? 0) - (outDeg.get(a) ?? 0),
+    )[0];
+    lines.push(`    ${nodeIds.get(bridgeFe)} -.->|"HTTP / WS"| ${nodeIds.get(entryBe)}`);
+  }
+
+  if (externalServices.length > 0) {
+    const dataCandidates = [...corePaths, ...backendPaths];
+    const pool = dataCandidates.length > 0 ? dataCandidates : connectedPaths.slice(-1);
+    externalServices.forEach(([svcId, , svcCls], idx) => {
+      const tgt = pool[Math.min(idx, pool.length - 1)];
+      const verb = svcCls === "datastore" ? "persists to" : "queries";
+      lines.push(`    ${nodeIds.get(tgt)} -.->|"${verb}"| ${svcId}`);
+    });
+  }
+
+  lines.push("");
+  lines.push("    classDef actor fill:#e0e7ff,stroke:#6366f1,color:#1e1b4b,stroke-width:1.5px");
+  lines.push("    classDef frontend fill:#f4f8ff,stroke:#93c5fd,color:#0f172a,stroke-width:1.25px");
+  lines.push("    classDef feature fill:#fffaf5,stroke:#fdba74,color:#0f172a,stroke-width:1.25px");
+  lines.push("    classDef backend fill:#f0fdf7,stroke:#6ee7b7,color:#0f172a,stroke-width:1.25px");
+  lines.push("    classDef core fill:#faf7ff,stroke:#c4b5fd,color:#0f172a,stroke-width:1.25px");
+  lines.push("    classDef datastore fill:#fffbeb,stroke:#f59e0b,color:#78350f,stroke-width:1.25px");
+  lines.push("    classDef external fill:#f8fafc,stroke:#94a3b8,color:#0f172a,stroke-width:1.25px");
+
+  for (const [cls, ids] of Object.entries(classMembers)) {
+    if (ids.length > 0) {
+      lines.push(`    class ${ids.join(",")} ${cls}`);
+    }
+  }
+  const sgPalette: Record<string, string> = {
+    frontend_shell: "fill:#e0ecff,stroke:#93c5fd,stroke-width:1.25px,color:#1e40af",
+    feature_ui: "fill:#ffedd5,stroke:#fdba74,stroke-width:1.25px,color:#9a3412",
+    backend_api: "fill:#d1fae5,stroke:#6ee7b7,stroke-width:1.25px,color:#065f46",
+    core_data: "fill:#ede9fe,stroke:#c4b5fd,stroke-width:1.25px,color:#5b21b6",
+    external: "fill:#fef9c3,stroke:#fde047,stroke-width:1.25px,color:#854d0e",
+  };
+  const defaultSg = "fill:#f1f5f9,stroke:#cbd5e1,stroke-width:1.25px,color:#334155";
+  for (const [sgId, lKey] of subgraphStyles) {
+    lines.push(`    style ${sgId} ${sgPalette[lKey] ?? defaultSg}`);
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Extracts the primary Mermaid architecture diagram from generated Onboarding Docs markdown.
+ * If the cached markdown diagram is missing or is a sparse stub without subgraphs while
+ * `graphData` has rich AST edges, automatically builds a complete vertical GitDiagram instead.
  */
 export function extractPrimaryMermaidDiagram(
   markdownContent?: string,
   graphData?: GraphData | null,
 ): string | null {
+  const graphHasRichEdges = (graphData?.edges?.length ?? 0) >= 6;
   if (markdownContent) {
     const m = markdownContent.match(/```mermaid\s*\n([\s\S]*?)```/i);
     const code = m?.[1]?.trim();
     if (code && hasMermaidEdges(code)) {
-      return code;
+      if (!graphHasRichEdges || isRichLayeredMermaid(code)) {
+        return code;
+      }
     }
   }
-  return buildClientMermaidFallback(graphData);
+  return buildCompleteVerticalGitDiagram(graphData);
 }
 
 interface GenerationStage {
@@ -2384,20 +2850,32 @@ export function OnboardingDocView({
                   </div>
 
                   {/* Full-Width Stacked Hero: Interactive Scrollable Diagram Above Architectural Prose */}
-                  <div className="devlens-wiki-hero-split">
-                    <MermaidDiagramCard
-                      chart={heroSplit.mermaidCode}
-                      title={`${repoLabel} Architecture`}
-                      theme={theme}
-                      compact
-                      onSelectFile={onSelectFile}
-                      knownFiles={knownFilesList}
-                      onOpenOnCanvas={onOpenDiagramOnCanvas}
-                    />
-                    <div style={{ minWidth: 0 }}>
-                      {renderMarkdownBlocks(heroSplit.proseMarkdown, undefined, false, 1)}
-                    </div>
-                  </div>
+                  {(() => {
+                    const verticalFallback = buildCompleteVerticalGitDiagram(graphData);
+                    const heroChart =
+                      !isRichLayeredMermaid(heroSplit.mermaidCode) &&
+                      (graphData?.edges?.length ?? 0) >= 6 &&
+                      verticalFallback
+                        ? verticalFallback
+                        : heroSplit.mermaidCode;
+                    return (
+                      <div className="devlens-wiki-hero-split">
+                        <MermaidDiagramCard
+                          chart={heroChart}
+                          fallbackChart={verticalFallback}
+                          title={`${repoLabel} Architecture`}
+                          theme={theme}
+                          compact
+                          onSelectFile={onSelectFile}
+                          knownFiles={knownFilesList}
+                          onOpenOnCanvas={onOpenDiagramOnCanvas}
+                        />
+                        <div style={{ minWidth: 0 }}>
+                          {renderMarkdownBlocks(heroSplit.proseMarkdown, undefined, false, 1)}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {renderMarkdownBlocks(
                     heroSplit.restMarkdown,
