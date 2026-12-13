@@ -25,11 +25,11 @@ DevLens provides an automated cognitive layer over any public or private GitHub 
 
 ## Core Capabilities
 
-### 1. Interactive 2D Architecture Map
-- Renders modules as nodes and import relationships as directed edges on an interactive canvas.
-- Applies the Fruchterman-Reingold spring algorithm to compute clean topological layouts.
-- Computes coupling scores, complexity metrics, and automatically identifies entry point candidates.
-- Supports instant export to Mermaid and PlantUML formats.
+### 1. Interactive Architecture Map & Diagram Canvas
+- Switch between **Lanes**, **Radial**, and **Diagram** views directly on the center Studio canvas, with a **Full Screen** mode (`Esc` to exit).
+- Renders node-to-node top-down Mermaid architecture diagrams with hover route highlighting, pan/zoom controls, click-to-open file inspection, and PNG/SVG export.
+- Pulls indexed diagrams through a Cloudflare Workers `/api/gitdiagram` edge proxy and falls back automatically to an AST-generated layered diagram for unindexed or private repositories.
+- Computes coupling scores, complexity metrics, circular import detection, and entry point candidates using NetworkX.
 
 ### 2. Blast Radius Impact Analysis
 - Answers: *"What breaks if I modify this file?"*
@@ -41,10 +41,10 @@ DevLens provides an automated cognitive layer over any public or private GitHub 
 - Equipped with four dedicated tools: `search_code`, `read_file`, `query_graph`, and `blast_radius`.
 - Every answer cites the exact file path and line numbers used to synthesize the response.
 
-### 4. Automated Architecture Dossiers
-- Generates structured engineering walkthroughs for onboarding.
-- Details entry points, configuration layers, data access patterns, and architectural boundaries.
-- Replaces outdated documentation with real-time analysis generated directly from the current commit hash.
+### 4. Automated Onboarding Docs & Guided Studio Tour
+- Generates structured engineering walkthroughs with verified file citations, quick-start commands, folder maps, high-blast-radius modules, and candidate starter tasks.
+- Embeds interactive Mermaid diagrams directly inside the onboarding view with inline scroll, zoom, and source inspection.
+- Launches a guided Studio tour on first repository open to walk through the explorer, architecture canvas, and Q&A panel.
 
 ### 5. Multi-Language AST Support
 - Deep syntax tree parsing across 8 major languages: TypeScript, JavaScript, Python, Go, Java, Rust, Ruby, and PHP.
@@ -133,8 +133,8 @@ sequenceDiagram
 
 | Layer | Technologies | Purpose |
 | :--- | :--- | :--- |
-| **Frontend** | React 19, Vite, TypeScript, TanStack Start | Fast, type-safe full-stack interface with client routing |
-| **Styling** | Tailwind CSS v4, Custom Monoform Design System | Minimalist typography, dark mode tokens, and fluid layout |
+| **Frontend** | React 19, Vite, TypeScript, TanStack Start, TanStack Query | Type-safe full-stack interface, routing, and Cloudflare Workers edge proxy |
+| **Styling & UI** | Tailwind CSS v4, Radix UI, Mermaid v11 | Accessible components, light/dark Studio themes, and interactive architecture diagrams |
 | **Backend API** | FastAPI 0.115, Python 3.11, Uvicorn | Asynchronous REST endpoints and streaming WebSocket hubs |
 | **Task Queue** | Celery 5.x, Redis 7 (Alpine) | Distributed background workers for repository ingestion |
 | **Relational DB** | PostgreSQL 16, SQLAlchemy 2 (Async), Alembic | Transactional storage for repositories, jobs, and chat sessions |
