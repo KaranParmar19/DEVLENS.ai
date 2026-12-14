@@ -16,8 +16,8 @@ const AUTH_SYNC_EVENT = "devlens-auth-changed";
 
 const PASSCODE_USER: AuthUser = {
   token: "",
-  username: "Studio Pass",
-  name: "Owner Access",
+  username: "Karan's Guest",
+  name: "Karan's Backstage Pass",
   mode: "passcode",
 };
 

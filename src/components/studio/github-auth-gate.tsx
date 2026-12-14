@@ -110,7 +110,11 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
         onSuccess?.();
       }, 280);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Incorrect access passcode.";
+      const rawMsg = err instanceof Error ? err.message : "";
+      const msg =
+        /incorrect|invalid/i.test(rawMsg) || !rawMsg
+          ? "Nice try. Only Karan knows the passcode."
+          : rawMsg;
       setPassError(msg);
       setShakeNonce((n) => n + 1);
     } finally {
@@ -202,6 +206,7 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
         onPointerEnter={() => setPassBtnHover(true)}
         onPointerLeave={() => setPassBtnHover(false)}
         aria-expanded={showPasscodeInput}
+        title="Skip GitHub login with Karan's secret passcode"
         style={{
           minHeight: 44,
           padding: "0 20px",
@@ -212,19 +217,31 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
           justifyContent: "center",
           gap: 8,
           fontSize: "0.9375rem",
-          fontWeight: 500,
+          fontWeight: 600,
           boxSizing: "border-box",
-          border: "2px solid #0d0e12",
-          backgroundColor: showPasscodeInput || passBtnHover ? "#0d0e12" : "#f4f4f6",
+          border: `2px solid ${showPasscodeInput || passBtnHover ? "#ea580c" : "#0d0e12"}`,
+          backgroundColor: showPasscodeInput || passBtnHover ? "#0d0e12" : "#fff7ed",
           color: showPasscodeInput || passBtnHover ? "#ffffff" : "#0d0e12",
           boxShadow: showPasscodeInput
-            ? "0 8px 24px rgba(13, 14, 18, 0.22)"
-            : "0 2px 6px rgba(13, 14, 18, 0.06)",
+            ? "0 10px 26px rgba(234, 88, 12, 0.24)"
+            : passBtnHover
+              ? "0 6px 18px rgba(13, 14, 18, 0.16)"
+              : "0 2px 8px rgba(234, 88, 12, 0.1)",
+          transform: passBtnHover && !showPasscodeInput ? "translateY(-1px)" : "translateY(0)",
           transition: "all 0.16s ease",
         }}
       >
-        {showPasscodeInput ? <LockOpen size={15} aria-hidden="true" /> : <Lock size={15} aria-hidden="true" />}
-        <span>{showPasscodeInput ? "Close Pass" : "Access Pass"}</span>
+        <span
+          aria-hidden="true"
+          style={{
+            width: 7,
+            height: 7,
+            borderRadius: "50%",
+            backgroundColor: showPasscodeInput ? "#34d399" : "#ea580c",
+            flexShrink: 0,
+          }}
+        />
+        <span>{showPasscodeInput ? "Lock It Back" : "Karan's Key"}</span>
       </button>
 
       <button
@@ -317,26 +334,30 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
                     width: 7,
                     height: 7,
                     borderRadius: "50%",
-                    backgroundColor: passUnlocked ? "#34d399" : "#f4f4f5",
-                    boxShadow: passUnlocked ? "0 0 8px rgba(52, 211, 153, 0.8)" : "none",
+                    backgroundColor: passUnlocked ? "#34d399" : "#c2410c",
+                    boxShadow: passUnlocked
+                      ? "0 0 8px rgba(52, 211, 153, 0.8)"
+                      : "0 0 8px rgba(234, 88, 12, 0.65)",
                     transition: "all 0.2s ease",
                   }}
                 />
-                <span>{passUnlocked ? "ACCESS GRANTED" : "OWNER ACCESS PASS"}</span>
+                <span style={{ color: passUnlocked ? "#34d399" : "#f4f4f5", fontWeight: 600 }}>
+                  {passUnlocked ? "DOOR OPEN" : "KARAN'S BACKSTAGE PASS"}
+                </span>
               </span>
-              <span style={{ color: "#71717a" }}>NO GITHUB LOGIN</span>
+              <span style={{ color: "#fb923c" }}>ONLY KARAN KNOWS</span>
             </div>
 
             <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
               <div style={{ position: "relative", flex: 1, display: "flex", alignItems: "center" }}>
                 <label htmlFor="devlens-studio-passcode" className="sr-only">
-                  Studio Access Passcode
+                  Karan's Secret Passcode
                 </label>
                 <input
                   id="devlens-studio-passcode"
                   type={showPassChars ? "text" : "password"}
                   autoComplete="current-password"
-                  placeholder="Enter access passcode"
+                  placeholder="Only Karan knows this..."
                   value={passValue}
                   onChange={(e) => {
                     setPassValue(e.target.value);
@@ -383,8 +404,8 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
                 type="submit"
                 disabled={passLoading || passUnlocked || !passValue.trim()}
                 style={{
-                  backgroundColor: passUnlocked ? "#34d399" : "#ffffff",
-                  color: "#09090b",
+                  backgroundColor: passUnlocked ? "#34d399" : "#c2410c",
+                  color: passUnlocked ? "#052e16" : "#ffffff",
                   border: "none",
                   borderRadius: 12,
                   padding: "10px 18px",
@@ -408,12 +429,12 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
                 ) : passUnlocked ? (
                   <>
                     <CheckCircle2 size={14} aria-hidden="true" />
-                    <span>Unlocked</span>
+                    <span>Welcome In</span>
                   </>
                 ) : (
                   <>
                     <LockOpen size={14} aria-hidden="true" />
-                    <span>Unlock</span>
+                    <span>Let Me In</span>
                   </>
                 )}
               </button>
@@ -421,12 +442,13 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
 
             <div
               style={{
-                fontSize: "0.74rem",
+                fontSize: "0.75rem",
                 color: "#a1a1aa",
-                lineHeight: 1.4,
+                lineHeight: 1.45,
               }}
             >
-              Opens <span style={{ color: "#e4e4e7", fontFamily: "var(--mf-mono, monospace)" }}>{cleanRepo}</span> directly for public repositories without connecting GitHub.
+              Standing next to Karan? Have him type the magic words to skip GitHub login and open{" "}
+              <span style={{ color: "#f4f4f5", fontFamily: "var(--mf-mono, monospace)" }}>{cleanRepo}</span>.
             </div>
 
             {passError && (

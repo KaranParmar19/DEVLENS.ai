@@ -93,12 +93,20 @@ app = FastAPI(
 )
 
 
-# ── Middleware stack (order matters: outermost = first to run) ─────────────
+# ── Middleware stack (Starlette wraps last-added = outermost) ─────────────
 
-# 1. Structured logging (must be outermost so it captures every request)
+# 1. Rate limiting (Redis sliding window, innermost)
+app.add_middleware(
+    RateLimitMiddleware,
+    ip_limit=settings.rate_limit_per_minute,
+    key_limit=settings.rate_limit_per_minute * 5,
+    window_seconds=60,
+)
+
+# 2. Structured logging
 app.add_middleware(StructlogMiddleware)
 
-# 2. CORS — allow Cloudflare frontend + local dev origins + dynamic domain regex
+# 3. CORS (outermost so even 429/500 responses always include Access-Control-Allow-Origin)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -107,14 +115,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["X-Request-ID"],
-)
-
-# 3. Rate limiting (Redis sliding window)
-app.add_middleware(
-    RateLimitMiddleware,
-    ip_limit=settings.rate_limit_per_minute,
-    key_limit=settings.rate_limit_per_minute * 5,
-    window_seconds=60,
 )
 
 

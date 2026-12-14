@@ -16,7 +16,7 @@ import redis.asyncio as aioredis
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.api.deps import get_db, require_api_key, get_current_user
@@ -62,6 +62,7 @@ async def analyze_repo(
 
     # PRE-FLIGHT CHECK: verify repo is valid and user has access before creating DB records
     user_token = current_user.github_access_token if current_user else None
+    meta = None
     try:
         async with GitHubClient(user_token=user_token) as gh:
             meta = await gh.get_repo_meta(owner, name)
@@ -76,14 +77,94 @@ async def analyze_repo(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Repository not found or you do not have access to it."
             )
-        if exc.response.status_code == 403:
+        if exc.response.status_code in (403, 429):
+            meta = None
+        else:
             raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="GitHub API rate limit exceeded. Please connect your GitHub account to continue."
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Failed to fetch repository metadata from GitHub."
             )
+    except RuntimeError as exc:
+        # GitHub unauthenticated rate limit (60 req/hr on shared Render IP).
+        # If the repo is already cached as READY in Postgres, serve the cached session directly.
+        logger.warning("github_preflight_rate_limited", full_name=full_name, error=str(exc))
+        meta = None
+
+    # Cache fallback when GitHub pre-flight API is rate-limited (common on shared server IPs without GITHUB_API_TOKEN)
+    if meta is None:
+        cached_res = await db.execute(
+            select(Repository).where(func.lower(Repository.full_name) == full_name.lower())
+        )
+        cached_repo = cached_res.scalar_one_or_none()
+        if (
+            cached_repo
+            and cached_repo.status == RepoStatus.READY
+            and cached_repo.graph_cache is not None
+        ):
+            now = datetime.now(timezone.utc)
+            session = Session(
+                repo_id=cached_repo.id,
+                user_id=current_user.id if current_user else None,
+            )
+            db.add(session)
+            await db.flush()
+
+            job = AnalysisJob(
+                repo_id=cached_repo.id,
+                session_id=session.id,
+                status=JobStatus.COMPLETE,
+                current_step="Indexing for Q&A",
+                current_step_index=4,
+                progress_pct=100,
+                started_at=now,
+                completed_at=now,
+            )
+            db.add(job)
+            await db.commit()
+            await db.refresh(session)
+            await db.refresh(job)
+
+            try:
+                r = aioredis.from_url(settings.redis_url, decode_responses=True)
+                try:
+                    backlog_key = f"job_backlog:{job.id}"
+                    complete_payload = json.dumps({
+                        "type": "complete",
+                        "session_id": str(session.id),
+                        "job_id": str(job.id),
+                    })
+                    await r.rpush(backlog_key, complete_payload)
+                    await r.expire(backlog_key, 300)
+                finally:
+                    await r.aclose()
+            except Exception as redis_exc:
+                logger.debug("rate_limit_cache_hit_redis_seed_skipped", job_id=str(job.id), error=str(redis_exc))
+
+            logger.info(
+                "repo_analysis_rate_limit_cache_hit",
+                full_name=cached_repo.full_name,
+                job_id=str(job.id),
+                session_id=str(session.id),
+            )
+            return RepoResponse(
+                id=cached_repo.id,
+                full_name=cached_repo.full_name,
+                owner=cached_repo.owner,
+                name=cached_repo.name,
+                url=cached_repo.url,
+                description=cached_repo.description,
+                stars=cached_repo.stars,
+                forks=cached_repo.forks,
+                languages=cached_repo.languages or {},
+                is_monorepo=cached_repo.is_monorepo,
+                status=cached_repo.status.value,
+                session_id=session.id,
+                job_id=job.id,
+            )
+
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Failed to fetch repository metadata from GitHub."
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="GitHub API rate limit exceeded on server. Set GITHUB_API_TOKEN on the backend or sign in with GitHub.",
         )
 
     # M-03 FIX: Upsert with ON CONFLICT DO NOTHING — then fetch the row.
