@@ -21,9 +21,68 @@ interface MermaidDiagramCardProps {
 
 const FILE_TOKEN_RE = /([A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8})/g;
 
+export interface DiagramCamera {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export const DIAGRAM_MIN_ZOOM = 0.2;
+export const DIAGRAM_MAX_ZOOM = 4;
+
 /**
- * Parses Mermaid v11's `data-id="L_<SRC>_<DST>_<IDX>"` attribute into `[src, dst]`
- * node IDs, safely handling underscores inside IDs like `DB_MONGO` or `CACHE_REDIS`.
+ * Computes a centered fit-to-viewport 2D camera transform for a rendered SVG diagram.
+ */
+export function computeFitTransform(
+  viewportW: number,
+  viewportH: number,
+  svgW: number,
+  svgH: number,
+  paddingX = 56,
+  paddingTop = 76,
+  paddingBottom = 84,
+): DiagramCamera {
+  if (viewportW <= 0 || viewportH <= 0 || svgW <= 0 || svgH <= 0) {
+    return { x: 0, y: 0, zoom: 1 };
+  }
+  const availW = Math.max(120, viewportW - paddingX * 2);
+  const availH = Math.max(120, viewportH - paddingTop - paddingBottom);
+  const rawScale = Math.min(availW / svgW, availH / svgH, 1.15);
+  const zoom = Number(
+    Math.min(DIAGRAM_MAX_ZOOM, Math.max(DIAGRAM_MIN_ZOOM, rawScale)).toFixed(3),
+  );
+  const renderedW = svgW * zoom;
+  const renderedH = svgH * zoom;
+  const x = Math.round((viewportW - renderedW) / 2);
+  const y = Math.round(paddingTop + Math.max(0, (availH - renderedH) / 2));
+  return { x, y, zoom };
+}
+
+/**
+ * Zooms a 2D camera around a specific cursor point `(anchorX, anchorY)` in viewport coordinates
+ * so the content directly under the mouse stays pinned while scaling.
+ */
+export function computeCursorZoomTransform(
+  camera: DiagramCamera,
+  nextZoomRaw: number,
+  anchorX: number,
+  anchorY: number,
+): DiagramCamera {
+  const nextZoom = Number(
+    Math.min(DIAGRAM_MAX_ZOOM, Math.max(DIAGRAM_MIN_ZOOM, nextZoomRaw)).toFixed(3),
+  );
+  if (camera.zoom <= 0 || nextZoom === camera.zoom) {
+    return { ...camera, zoom: nextZoom };
+  }
+  const scaleRatio = nextZoom / camera.zoom;
+  const nextX = Number((anchorX - (anchorX - camera.x) * scaleRatio).toFixed(2));
+  const nextY = Number((anchorY - (anchorY - camera.y) * scaleRatio).toFixed(2));
+  return { x: nextX, y: nextY, zoom: nextZoom };
+}
+
+/**
+ * Parses Mermaid v11's `data-id="L_<SRC>_<DST>_<IDX>"` (or hyphenated `L-<SRC>-<DST>-<IDX>`)
+ * attribute into `[src, dst]` node IDs, safely handling underscores inside IDs like `DB_MONGO`.
  */
 export function parseMermaidEdgeEndpoints(
   edgeDataId: string,
@@ -31,12 +90,13 @@ export function parseMermaidEdgeEndpoints(
 ): [string, string] | null {
   if (!edgeDataId || knownNodeIds.size === 0) return null;
   const trimmed = edgeDataId.trim();
-  if (!trimmed.startsWith("L_")) return null;
-  const withoutIdx = trimmed.slice(2).replace(/_\d+$/, "");
+  const sep = trimmed.startsWith("L_") ? "_" : trimmed.startsWith("L-") ? "-" : null;
+  if (!sep) return null;
+  const withoutIdx = trimmed.slice(2).replace(new RegExp(`\\${sep}\\d+$`), "");
   if (!withoutIdx) return null;
 
   for (let i = 1; i < withoutIdx.length - 1; i++) {
-    if (withoutIdx[i] !== "_") continue;
+    if (withoutIdx[i] !== sep) continue;
     const left = withoutIdx.slice(0, i);
     const right = withoutIdx.slice(i + 1);
     if (knownNodeIds.has(left) && knownNodeIds.has(right)) {
@@ -237,11 +297,30 @@ export function MermaidDiagramCard({
   const [renderError, setRenderError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
 
-  // Inline / full-canvas scroll + zoom state
+  // Inline scroll + zoom state (used when fullCanvas is false)
   const [inlineZoom, setInlineZoom] = useState<number>(1);
   const [inlineFit, setInlineFit] = useState<boolean>(false);
   const [inlineSource, setInlineSource] = useState<boolean>(false);
   const [inlineDragging, setInlineDragging] = useState<boolean>(false);
+
+  // Hardware-accelerated 2D camera state for fullCanvas interactive pan/zoom
+  const [canvasCamera, setCanvasCamera] = useState<DiagramCamera>({ x: 0, y: 76, zoom: 1 });
+  const [canvasFitted, setCanvasFitted] = useState<boolean>(true);
+  const canvasCameraRef = useRef<DiagramCamera>(canvasCamera);
+  canvasCameraRef.current = canvasCamera;
+  const canvasAutoFitRef = useRef<boolean>(true);
+  const isCanvasDraggingRef = useRef<boolean>(false);
+  const canvasTouchRef = useRef<{
+    mode: "pan" | "pinch";
+    startX: number;
+    startY: number;
+    camX: number;
+    camY: number;
+    startDist: number;
+    startZoom: number;
+    midX: number;
+    midY: number;
+  } | null>(null);
 
   // Fullscreen modal inspect state
   const [isZoomOpen, setIsZoomOpen] = useState(false);
@@ -259,6 +338,7 @@ export function MermaidDiagramCard({
 
   const inlineViewportRef = useRef<HTMLDivElement>(null);
   const inlineSvgRef = useRef<HTMLDivElement>(null);
+  const modalViewportRef = useRef<HTMLDivElement>(null);
   const modalSvgRef = useRef<HTMLDivElement>(null);
   const inlineDragRef = useRef<{ x: number; y: number; scrollLeft: number; scrollTop: number } | null>(null);
   const dragOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
@@ -380,11 +460,21 @@ export function MermaidDiagramCard({
     }
   }, [svgMarkup, inlineSource]);
 
-  // Apply explicit pixel dimensions for scrollable mode vs 100% width for Fit mode
+  // Apply explicit natural pixel dimensions in fullCanvas (GPU transform handles pan/zoom)
+  // and scrollable dimensions vs 100% width for inline mode
   useEffect(() => {
     if (!svgMarkup || inlineSource) return;
     const svgEl = inlineSvgRef.current?.querySelector("svg");
     if (!svgEl) return;
+
+    if (fullCanvas) {
+      if (svgNaturalSize) {
+        svgEl.style.width = `${svgNaturalSize.w}px`;
+        svgEl.style.maxWidth = "none";
+        svgEl.style.height = `${svgNaturalSize.h}px`;
+      }
+      return;
+    }
 
     if (inlineFit) {
       svgEl.style.width = "100%";
@@ -397,11 +487,69 @@ export function MermaidDiagramCard({
       svgEl.style.maxWidth = "none";
       svgEl.style.height = `${targetH}px`;
     }
-  }, [svgMarkup, inlineSource, inlineFit, inlineZoom, svgNaturalSize]);
+  }, [fullCanvas, svgMarkup, inlineSource, inlineFit, inlineZoom, svgNaturalSize]);
 
-  // Center the horizontal scrollbar on initial render when the diagram is wider than the viewport
+  // Fit & center the 2D camera in fullCanvas mode
+  const fitCanvasToViewport = useCallback(() => {
+    const vp = inlineViewportRef.current;
+    if (!vp || !svgNaturalSize) return;
+    const rect = vp.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const fitted = computeFitTransform(rect.width, rect.height, svgNaturalSize.w, svgNaturalSize.h);
+    canvasAutoFitRef.current = true;
+    setCanvasFitted(true);
+    setCanvasCamera(fitted);
+  }, [svgNaturalSize]);
+
+  const zoomCanvasAroundCenter = useCallback((factor: number) => {
+    const vp = inlineViewportRef.current;
+    const rect = vp?.getBoundingClientRect();
+    const anchorX = rect ? rect.width / 2 : 400;
+    const anchorY = rect ? rect.height / 2 : 300;
+    canvasAutoFitRef.current = false;
+    setCanvasFitted(false);
+    setCanvasCamera((curr) => computeCursorZoomTransform(curr, curr.zoom * factor, anchorX, anchorY));
+  }, []);
+
+  const resetCanvasTo100 = useCallback(() => {
+    const vp = inlineViewportRef.current;
+    const rect = vp?.getBoundingClientRect();
+    const vpW = rect?.width ?? 900;
+    const svgW = svgNaturalSize?.w ?? 900;
+    canvasAutoFitRef.current = false;
+    setCanvasFitted(false);
+    setCanvasCamera({
+      x: Math.round((vpW - svgW) / 2),
+      y: 76,
+      zoom: 1,
+    });
+  }, [svgNaturalSize]);
+
+  // Auto-fit when a new diagram renders in fullCanvas mode and keep centered on viewport resize (e.g. Full Screen toggle)
   useEffect(() => {
-    if (!svgNaturalSize || inlineFit || inlineSource) return;
+    if (!fullCanvas || !svgNaturalSize || inlineSource) return;
+    const raf = requestAnimationFrame(() => {
+      fitCanvasToViewport();
+    });
+    const vp = inlineViewportRef.current;
+    if (!vp || typeof ResizeObserver === "undefined") {
+      return () => cancelAnimationFrame(raf);
+    }
+    const ro = new ResizeObserver(() => {
+      if (canvasAutoFitRef.current) {
+        fitCanvasToViewport();
+      }
+    });
+    ro.observe(vp);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [fullCanvas, svgNaturalSize, inlineSource, fitCanvasToViewport]);
+
+  // Center the horizontal scrollbar on initial render for inline doc cards
+  useEffect(() => {
+    if (fullCanvas || !svgNaturalSize || inlineFit || inlineSource) return;
     const vp = inlineViewportRef.current;
     if (!vp) return;
     const raf = requestAnimationFrame(() => {
@@ -410,7 +558,7 @@ export function MermaidDiagramCard({
       }
     });
     return () => cancelAnimationFrame(raf);
-  }, [svgNaturalSize, inlineFit, inlineSource]);
+  }, [fullCanvas, svgNaturalSize, inlineFit, inlineSource]);
 
   // Enhance rendered Mermaid SVG nodes with pastel card polish, hover route highlighting, and click-to-open-file
   const wireClickableNodes = useCallback(
@@ -553,7 +701,7 @@ export function MermaidDiagramCard({
       });
 
       container.querySelectorAll<SVGPathElement>("path.flowchart-link").forEach((pathEl) => {
-        const eid = pathEl.getAttribute("data-id") || "";
+        const eid = pathEl.getAttribute("data-id") || pathEl.id || "";
         const endpoints = parseMermaidEdgeEndpoints(eid, knownNodeIds);
         if (!endpoints) return;
         const origMarker =
@@ -681,8 +829,14 @@ export function MermaidDiagramCard({
 
       // 4. Attach hover & keyboard focus listeners to every node in the diagram
       nodeElById.forEach((nodeEl, nodeId) => {
-        nodeEl.onmouseenter = () => applyHoverHighlight(nodeId);
-        nodeEl.onmouseleave = () => clearHoverHighlight();
+        nodeEl.onmouseenter = () => {
+          if (isCanvasDraggingRef.current) return;
+          applyHoverHighlight(nodeId);
+        };
+        nodeEl.onmouseleave = () => {
+          if (isCanvasDraggingRef.current) return;
+          clearHoverHighlight();
+        };
         nodeEl.onfocus = () => applyHoverHighlight(nodeId);
         nodeEl.onblur = () => clearHoverHighlight();
       });
@@ -721,13 +875,113 @@ export function MermaidDiagramCard({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isZoomOpen]);
 
-  // Inline viewport drag-to-scroll & Ctrl/Cmd+wheel zoom
+  // Native non-passive wheel handler:
+  // - fullCanvas: smooth cursor-centered mouse wheel / pinch zoom + Shift/trackpad 2D pan
+  // - inline: Ctrl/Cmd + wheel zoom without triggering browser page zoom
+  useEffect(() => {
+    if (inlineSource) return;
+    const vp = inlineViewportRef.current;
+    if (!vp) return;
+
+    const handleNativeWheel = (e: WheelEvent) => {
+      if (fullCanvas) {
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = vp.getBoundingClientRect();
+        const cursorX = e.clientX - rect.left;
+        const cursorY = e.clientY - rect.top;
+        canvasAutoFitRef.current = false;
+        setCanvasFitted(false);
+
+        if (e.ctrlKey || e.metaKey) {
+          const factor = Math.exp(-e.deltaY * 0.008);
+          setCanvasCamera((curr) =>
+            computeCursorZoomTransform(curr, curr.zoom * factor, cursorX, cursorY),
+          );
+        } else if (e.shiftKey) {
+          const panDelta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+          setCanvasCamera((curr) => ({ ...curr, x: Number((curr.x - panDelta).toFixed(2)) }));
+        } else if (Math.abs(e.deltaX) > 2) {
+          // 2-finger trackpad horizontal/diagonal pan
+          setCanvasCamera((curr) => ({
+            ...curr,
+            x: Number((curr.x - e.deltaX).toFixed(2)),
+            y: Number((curr.y - e.deltaY).toFixed(2)),
+          }));
+        } else {
+          // Standard mouse wheel zooms smoothly toward the cursor
+          const factor = Math.exp(-e.deltaY * 0.0022);
+          setCanvasCamera((curr) =>
+            computeCursorZoomTransform(curr, curr.zoom * factor, cursorX, cursorY),
+          );
+        }
+        return;
+      }
+
+      // Inline doc mode: only intercept Ctrl/Cmd + wheel so normal page scroll stays natural
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        setInlineFit(false);
+        const delta = e.deltaY < 0 ? 0.15 : -0.15;
+        setInlineZoom((z) => Math.min(2.5, Math.max(0.45, Number((z + delta).toFixed(2)))));
+      }
+    };
+
+    vp.addEventListener("wheel", handleNativeWheel, { passive: false });
+    return () => vp.removeEventListener("wheel", handleNativeWheel);
+  }, [fullCanvas, inlineSource]);
+
+  // Window-bound pointer drag handler (works smoothly across SVG nodes, edges, and window bounds)
   const handleInlinePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (inlineSource || e.button !== 0) return;
+      if (inlineSource || (e.button !== 0 && e.button !== 1)) return;
+      if (e.pointerType === "touch" && fullCanvas) return;
       const vp = inlineViewportRef.current;
       if (!vp) return;
+      if (e.button === 1) e.preventDefault();
+
       dragDistanceRef.current = 0;
+
+      if (fullCanvas) {
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const startCam = canvasCameraRef.current;
+
+        const onWindowMove = (moveEvt: PointerEvent) => {
+          const dx = moveEvt.clientX - startX;
+          const dy = moveEvt.clientY - startY;
+          const dist = Math.hypot(dx, dy);
+          dragDistanceRef.current = dist;
+          if (dist > 3) {
+            if (!isCanvasDraggingRef.current) {
+              isCanvasDraggingRef.current = true;
+              setInlineDragging(true);
+              canvasAutoFitRef.current = false;
+              setCanvasFitted(false);
+            }
+            setCanvasCamera((curr) => ({
+              ...curr,
+              x: Number((startCam.x + dx).toFixed(2)),
+              y: Number((startCam.y + dy).toFixed(2)),
+            }));
+          }
+        };
+
+        const onWindowUp = () => {
+          window.removeEventListener("pointermove", onWindowMove);
+          window.removeEventListener("pointerup", onWindowUp);
+          window.removeEventListener("pointercancel", onWindowUp);
+          isCanvasDraggingRef.current = false;
+          setInlineDragging(false);
+        };
+
+        window.addEventListener("pointermove", onWindowMove);
+        window.addEventListener("pointerup", onWindowUp);
+        window.addEventListener("pointercancel", onWindowUp);
+        return;
+      }
+
       inlineDragRef.current = {
         x: e.clientX,
         y: e.clientY,
@@ -735,40 +989,112 @@ export function MermaidDiagramCard({
         scrollTop: vp.scrollTop,
       };
       setInlineDragging(true);
+
+      const onInlineMove = (moveEvt: PointerEvent) => {
+        if (!inlineDragRef.current) return;
+        const dx = moveEvt.clientX - inlineDragRef.current.x;
+        const dy = moveEvt.clientY - inlineDragRef.current.y;
+        dragDistanceRef.current = Math.hypot(dx, dy);
+        if (dragDistanceRef.current > 3) {
+          vp.scrollLeft = inlineDragRef.current.scrollLeft - dx;
+          vp.scrollTop = inlineDragRef.current.scrollTop - dy;
+        }
+      };
+
+      const onInlineUp = () => {
+        window.removeEventListener("pointermove", onInlineMove);
+        window.removeEventListener("pointerup", onInlineUp);
+        window.removeEventListener("pointercancel", onInlineUp);
+        inlineDragRef.current = null;
+        setInlineDragging(false);
+      };
+
+      window.addEventListener("pointermove", onInlineMove);
+      window.addEventListener("pointerup", onInlineUp);
+      window.addEventListener("pointercancel", onInlineUp);
     },
-    [inlineSource],
+    [fullCanvas, inlineSource],
   );
 
-  const handleInlinePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (!inlineDragRef.current) return;
-    const vp = inlineViewportRef.current;
-    if (!vp) return;
-    const dx = e.clientX - inlineDragRef.current.x;
-    const dy = e.clientY - inlineDragRef.current.y;
-    dragDistanceRef.current = Math.hypot(dx, dy);
-    if (dragDistanceRef.current > 3) {
-      vp.scrollLeft = inlineDragRef.current.scrollLeft - dx;
-      vp.scrollTop = inlineDragRef.current.scrollTop - dy;
-    }
-  }, []);
+  const handleCanvasTouchStart = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      if (!fullCanvas || inlineSource) return;
+      const vp = inlineViewportRef.current;
+      if (!vp) return;
+      const rect = vp.getBoundingClientRect();
+      const cam = canvasCameraRef.current;
 
-  const handleInlinePointerUp = useCallback(() => {
-    inlineDragRef.current = null;
-    setInlineDragging(false);
-  }, []);
-
-  const handleInlineWheel = useCallback(
-    (e: React.WheelEvent<HTMLDivElement>) => {
-      if (inlineSource) return;
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        setInlineFit(false);
-        const delta = e.deltaY < 0 ? 0.15 : -0.15;
-        setInlineZoom((z) => Math.min(2.5, Math.max(0.45, Number((z + delta).toFixed(2)))));
+      if (e.touches.length === 2) {
+        const [t1, t2] = [e.touches[0], e.touches[1]];
+        const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+        canvasTouchRef.current = {
+          mode: "pinch",
+          startX: (t1.clientX + t2.clientX) / 2,
+          startY: (t1.clientY + t2.clientY) / 2,
+          camX: cam.x,
+          camY: cam.y,
+          startDist: Math.max(1, dist),
+          startZoom: cam.zoom,
+          midX: (t1.clientX + t2.clientX) / 2 - rect.left,
+          midY: (t1.clientY + t2.clientY) / 2 - rect.top,
+        };
+      } else if (e.touches.length === 1) {
+        const t = e.touches[0];
+        dragDistanceRef.current = 0;
+        canvasTouchRef.current = {
+          mode: "pan",
+          startX: t.clientX,
+          startY: t.clientY,
+          camX: cam.x,
+          camY: cam.y,
+          startDist: 1,
+          startZoom: cam.zoom,
+          midX: 0,
+          midY: 0,
+        };
       }
     },
-    [inlineSource],
+    [fullCanvas, inlineSource],
   );
+
+  const handleCanvasTouchMove = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      if (!fullCanvas || inlineSource || !canvasTouchRef.current) return;
+      const st = canvasTouchRef.current;
+      canvasAutoFitRef.current = false;
+      setCanvasFitted(false);
+
+      if (e.touches.length === 2 && st.mode === "pinch") {
+        const [t1, t2] = [e.touches[0], e.touches[1]];
+        const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+        const targetZoom = st.startZoom * (dist / st.startDist);
+        const dx = (t1.clientX + t2.clientX) / 2 - st.startX;
+        const dy = (t1.clientY + t2.clientY) / 2 - st.startY;
+        const zoomed = computeCursorZoomTransform(
+          { x: st.camX + dx, y: st.camY + dy, zoom: st.startZoom },
+          targetZoom,
+          st.midX,
+          st.midY,
+        );
+        setCanvasCamera(zoomed);
+      } else if (e.touches.length === 1 && st.mode === "pan") {
+        const t = e.touches[0];
+        const dx = t.clientX - st.startX;
+        const dy = t.clientY - st.startY;
+        dragDistanceRef.current = Math.hypot(dx, dy);
+        setCanvasCamera((curr) => ({
+          ...curr,
+          x: Number((st.camX + dx).toFixed(2)),
+          y: Number((st.camY + dy).toFixed(2)),
+        }));
+      }
+    },
+    [fullCanvas, inlineSource],
+  );
+
+  const handleCanvasTouchEnd = useCallback(() => {
+    canvasTouchRef.current = null;
+  }, []);
 
   const handleCopySource = useCallback(() => {
     navigator.clipboard.writeText(activeChartSource || chart);
@@ -862,17 +1188,21 @@ export function MermaidDiagramCard({
     setIsDragging(false);
   }, []);
 
-  const handleModalWheel = useCallback(
-    (e: React.WheelEvent<HTMLDivElement>) => {
-      if (showSource) return;
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        const delta = e.deltaY < 0 ? 0.15 : -0.15;
-        setZoomScale((s) => Math.min(3, Math.max(0.4, Number((s + delta).toFixed(2)))));
-      }
-    },
-    [showSource],
-  );
+  useEffect(() => {
+    if (!isZoomOpen || showSource) return;
+    const modalEl = modalViewportRef.current;
+    if (!modalEl) return;
+
+    const onModalWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const factor = Math.exp(-e.deltaY * (e.ctrlKey || e.metaKey ? 0.008 : 0.0022));
+      setZoomScale((s) => Math.min(3.5, Math.max(0.3, Number((s * factor).toFixed(3)))));
+    };
+
+    modalEl.addEventListener("wheel", onModalWheel, { passive: false });
+    return () => modalEl.removeEventListener("wheel", onModalWheel);
+  }, [isZoomOpen, showSource]);
 
   const surfaceBg = isLight ? "#fafafc" : "#111116";
   const headerBg = isLight ? "#f4f4f7" : "#15151c";
@@ -897,6 +1227,10 @@ export function MermaidDiagramCard({
         .devlens-mermaid-svg g.cluster > rect {
           rx: 14px;
           ry: 14px;
+          pointer-events: none;
+        }
+        .devlens-mermaid-svg g.node {
+          pointer-events: all;
         }
         .devlens-mermaid-svg .cluster-label span,
         .devlens-mermaid-svg .cluster-label p {
@@ -1244,26 +1578,35 @@ export function MermaidDiagramCard({
           </div>
         )}
 
-        {/* Scrollable & Drag-Pannable Diagram Viewport */}
+        {/* Scrollable / Interactive 2D Pan & Zoom Diagram Viewport */}
         <div
           ref={inlineViewportRef}
-          className="devlens-scroll"
+          className={fullCanvas && !inlineSource ? undefined : "devlens-scroll"}
           onPointerDown={handleInlinePointerDown}
-          onPointerMove={handleInlinePointerMove}
-          onPointerUp={handleInlinePointerUp}
-          onPointerLeave={handleInlinePointerUp}
-          onWheel={handleInlineWheel}
+          onTouchStart={fullCanvas ? handleCanvasTouchStart : undefined}
+          onTouchMove={fullCanvas ? handleCanvasTouchMove : undefined}
+          onTouchEnd={fullCanvas ? handleCanvasTouchEnd : undefined}
+          onTouchCancel={fullCanvas ? handleCanvasTouchEnd : undefined}
+          onDragStart={(e) => {
+            if (!inlineSource) e.preventDefault();
+          }}
+          onDoubleClick={(e) => {
+            if (!fullCanvas || inlineSource) return;
+            if ((e.target as HTMLElement)?.closest?.("g.node")) return;
+            fitCanvasToViewport();
+          }}
           style={{
             flex: fullCanvas ? 1 : undefined,
             width: "100%",
             height: fullCanvas ? "100%" : "auto",
             minHeight: fullCanvas ? 320 : compact ? 320 : 280,
             maxHeight: fullCanvas ? "100%" : compact ? 520 : 620,
-            overflow: "auto",
-            padding: fullCanvas ? "76px 32px 84px" : "20px",
+            overflow: fullCanvas && !inlineSource ? "hidden" : "auto",
+            padding: fullCanvas ? (inlineSource ? "76px 32px 84px" : 0) : "20px",
             boxSizing: "border-box",
             cursor: inlineSource ? "default" : inlineDragging ? "grabbing" : "grab",
             userSelect: inlineSource ? "text" : "none",
+            touchAction: fullCanvas && !inlineSource ? "none" : "auto",
             backgroundColor: fullCanvas ? "transparent" : surfaceBg,
             position: "relative",
           }}
@@ -1289,12 +1632,23 @@ export function MermaidDiagramCard({
             <div
               ref={inlineSvgRef}
               className="devlens-mermaid-svg"
-              style={{
-                display: "inline-flex",
-                minWidth: "100%",
-                justifyContent: "center",
-                alignItems: "flex-start",
-              }}
+              style={
+                fullCanvas
+                  ? {
+                      position: "absolute",
+                      left: 0,
+                      top: 0,
+                      transform: `translate3d(${canvasCamera.x}px, ${canvasCamera.y}px, 0) scale(${canvasCamera.zoom})`,
+                      transformOrigin: "0 0",
+                      willChange: inlineDragging ? "transform" : undefined,
+                    }
+                  : {
+                      display: "inline-flex",
+                      minWidth: "100%",
+                      justifyContent: "center",
+                      alignItems: "flex-start",
+                    }
+              }
               dangerouslySetInnerHTML={memoizedSvgHtml}
             />
           ) : renderError ? (
@@ -1450,7 +1804,7 @@ export function MermaidDiagramCard({
                   zIndex: 20,
                 }}
               >
-                Drag or scroll to pan · Ctrl+scroll to zoom · Click any node to inspect file
+                Drag to pan · Scroll to zoom · Hover to trace routes · Click node to open file
               </div>
             )}
 
@@ -1477,10 +1831,7 @@ export function MermaidDiagramCard({
                 <>
                   <button
                     type="button"
-                    onClick={() => {
-                      setInlineFit(false);
-                      setInlineZoom((z) => Math.max(0.45, Number((z - 0.15).toFixed(2))));
-                    }}
+                    onClick={() => zoomCanvasAroundCenter(0.8)}
                     aria-label="Zoom out diagram"
                     style={inlineBtnStyle(controlBg, borderColor, primaryText)}
                   >
@@ -1488,21 +1839,16 @@ export function MermaidDiagramCard({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setInlineFit(false);
-                      setInlineZoom(1);
-                    }}
-                    aria-label="Reset diagram zoom"
+                    onClick={resetCanvasTo100}
+                    aria-label="Reset diagram zoom to 100%"
+                    title="Reset zoom to 100%"
                     style={inlineBtnStyle(controlBg, borderColor, primaryText)}
                   >
-                    {inlineFit ? "Fit" : `${Math.round(inlineZoom * 100)}%`}
+                    {`${Math.round(canvasCamera.zoom * 100)}%`}
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setInlineFit(false);
-                      setInlineZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))));
-                    }}
+                    onClick={() => zoomCanvasAroundCenter(1.25)}
                     aria-label="Zoom in diagram"
                     style={inlineBtnStyle(controlBg, borderColor, primaryText)}
                   >
@@ -1510,12 +1856,13 @@ export function MermaidDiagramCard({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setInlineFit((v) => !v)}
-                    aria-pressed={inlineFit}
+                    onClick={fitCanvasToViewport}
+                    aria-pressed={canvasFitted}
+                    title="Fit full diagram to viewport (or double-click canvas)"
                     style={inlineBtnStyle(
-                      inlineFit ? activeBg : controlBg,
+                      canvasFitted ? activeBg : controlBg,
                       borderColor,
-                      inlineFit ? activeText : primaryText,
+                      canvasFitted ? activeText : primaryText,
                     )}
                   >
                     Fit
@@ -1737,12 +2084,15 @@ export function MermaidDiagramCard({
 
             {/* Interactive Pan/Zoom Modal Body */}
             <div
+              ref={modalViewportRef}
               className="devlens-scroll"
               onPointerDown={handleModalPointerDown}
               onPointerMove={handleModalPointerMove}
               onPointerUp={handleModalPointerUp}
               onPointerLeave={handleModalPointerUp}
-              onWheel={handleModalWheel}
+              onDragStart={(e) => {
+                if (!showSource) e.preventDefault();
+              }}
               style={{
                 flex: 1,
                 overflow: showSource ? "auto" : "hidden",
@@ -1754,6 +2104,7 @@ export function MermaidDiagramCard({
                 backgroundColor: surfaceBg,
                 cursor: showSource ? "default" : isDragging ? "grabbing" : "grab",
                 userSelect: showSource ? "text" : "none",
+                touchAction: showSource ? "auto" : "none",
               }}
             >
               {showSource || !svgMarkup ? (

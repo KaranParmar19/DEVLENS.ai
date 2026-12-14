@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
+  computeCursorZoomTransform,
+  computeFitTransform,
+  DIAGRAM_MAX_ZOOM,
+  DIAGRAM_MIN_ZOOM,
   parseMermaidEdgeEndpoints,
   resolveDiagramFilePath,
   sanitizeMermaidSyntax,
@@ -258,6 +262,32 @@ Clients manage OAuth2 refresh and caching in [[src/client.py]].
     expect(
       parseMermaidEdgeEndpoints("L_node_app_router_node_home_landing_0", ids),
     ).toEqual(["node_app_router", "node_home_landing"]);
+    expect(parseMermaidEdgeEndpoints("L-USER-N0-0", ids)).toEqual(["USER", "N0"]);
     expect(parseMermaidEdgeEndpoints("L_UNKNOWN_N0_0", ids)).toBeNull();
+  });
+
+  it("computes centered auto-fit and cursor-pinned 2D zoom transforms for full-canvas diagrams", () => {
+    // Wide 2800x700 GitDiagram inside a 1400x800 viewport fits cleanly and centers horizontally
+    const fitted = computeFitTransform(1400, 800, 2800, 700);
+    expect(fitted.zoom).toBeGreaterThanOrEqual(DIAGRAM_MIN_ZOOM);
+    expect(fitted.zoom).toBeLessThan(0.6);
+    expect(fitted.x).toBeGreaterThanOrEqual(50);
+    expect(fitted.y).toBeGreaterThanOrEqual(76);
+
+    // Zooming at cursor (600, 320) keeps the world point directly under the cursor pinned
+    const start = { x: 100, y: 80, zoom: 1 };
+    const anchorX = 600;
+    const anchorY = 320;
+    const worldXBefore = (anchorX - start.x) / start.zoom;
+    const worldYBefore = (anchorY - start.y) / start.zoom;
+
+    const zoomed = computeCursorZoomTransform(start, 2, anchorX, anchorY);
+    expect(zoomed.zoom).toBe(2);
+    expect((anchorX - zoomed.x) / zoomed.zoom).toBeCloseTo(worldXBefore, 2);
+    expect((anchorY - zoomed.y) / zoomed.zoom).toBeCloseTo(worldYBefore, 2);
+
+    // Clamps zoom safely within min/max bounds
+    expect(computeCursorZoomTransform(start, 99, anchorX, anchorY).zoom).toBe(DIAGRAM_MAX_ZOOM);
+    expect(computeCursorZoomTransform(start, 0.01, anchorX, anchorY).zoom).toBe(DIAGRAM_MIN_ZOOM);
   });
 });
