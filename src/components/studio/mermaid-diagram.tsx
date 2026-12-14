@@ -13,6 +13,8 @@ interface MermaidDiagramCardProps {
   compact?: boolean;
   /** Renders as a full-bleed interactive canvas stage (used in the main Studio "Diagram" view). */
   fullCanvas?: boolean;
+  /** Optional signal (e.g. fullscreen toggle) that triggers a fresh auto-fit to viewport. */
+  fitTrigger?: boolean | number;
   onSelectFile?: (path: string) => void;
   knownFiles?: string[];
   /** Optional quick button inside inline docs to jump to the full main-screen Diagram canvas. */
@@ -27,8 +29,40 @@ export interface DiagramCamera {
   zoom: number;
 }
 
-export const DIAGRAM_MIN_ZOOM = 0.2;
+export const DIAGRAM_MIN_ZOOM = 0.15;
 export const DIAGRAM_MAX_ZOOM = 4;
+
+/**
+ * Extracts natural SVG pixel dimensions from a rendered Mermaid SVG string
+ * by reading its root `<svg viewBox="minX minY w h">` or `width`/`height` attributes.
+ */
+export function parseSvgNaturalDimensions(
+  svgMarkup: string,
+): { w: number; h: number } | null {
+  if (!svgMarkup) return null;
+  const openTagMatch = svgMarkup.match(/<svg\b[^>]*>/i);
+  if (!openTagMatch) return null;
+  const openTag = openTagMatch[0];
+
+  const vbMatch = openTag.match(/\bviewBox\s*=\s*["']([^"']+)["']/i);
+  if (vbMatch) {
+    const parts = vbMatch[1].trim().split(/[\s,]+/).map(Number);
+    if (parts.length === 4 && Number.isFinite(parts[2]) && Number.isFinite(parts[3]) && parts[2] > 0 && parts[3] > 0) {
+      return { w: Math.round(parts[2]), h: Math.round(parts[3]) };
+    }
+  }
+
+  const wMatch = openTag.match(/\bwidth\s*=\s*["']([0-9.]+)(?:px)?["']/i);
+  const hMatch = openTag.match(/\bheight\s*=\s*["']([0-9.]+)(?:px)?["']/i);
+  if (wMatch && hMatch) {
+    const w = Number(wMatch[1]);
+    const h = Number(hMatch[1]);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      return { w: Math.round(w), h: Math.round(h) };
+    }
+  }
+  return null;
+}
 
 /**
  * Computes a centered fit-to-viewport 2D camera transform for a rendered SVG diagram.
@@ -38,7 +72,7 @@ export function computeFitTransform(
   viewportH: number,
   svgW: number,
   svgH: number,
-  paddingX = 56,
+  paddingX = 48,
   paddingTop = 76,
   paddingBottom = 84,
 ): DiagramCamera {
@@ -47,7 +81,7 @@ export function computeFitTransform(
   }
   const availW = Math.max(120, viewportW - paddingX * 2);
   const availH = Math.max(120, viewportH - paddingTop - paddingBottom);
-  const rawScale = Math.min(availW / svgW, availH / svgH, 1.15);
+  const rawScale = Math.min(availW / svgW, availH / svgH, 1);
   const zoom = Number(
     Math.min(DIAGRAM_MAX_ZOOM, Math.max(DIAGRAM_MIN_ZOOM, rawScale)).toFixed(3),
   );
@@ -182,10 +216,11 @@ export function sanitizeMermaidSyntax(raw: string): string {
   return fixedLines.join("\n").trim();
 }
 
-// Module-level serialized queue and monotonic ID counter so Mermaid's global singleton
-// never collides across React StrictMode remounts or multiple visible MermaidDiagramCards.
+// Module-level serialized queue, ELK registration flag, and monotonic ID counter so Mermaid's
+// global singleton never collides across React StrictMode remounts or multiple MermaidDiagramCards.
 let mermaidRenderQueue: Promise<void> = Promise.resolve();
 let mermaidRenderSeq = 0;
+let mermaidElkRegistered = false;
 
 function enqueueMermaidTask<T>(task: () => Promise<T>): Promise<T> {
   const result = mermaidRenderQueue.then(task, task);
@@ -277,6 +312,7 @@ export function MermaidDiagramCard({
   theme = "light",
   compact = false,
   fullCanvas = false,
+  fitTrigger,
   onSelectFile,
   knownFiles = [],
   onOpenOnCanvas,
@@ -297,9 +333,9 @@ export function MermaidDiagramCard({
   const [renderError, setRenderError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
 
-  // Inline scroll + zoom state (used when fullCanvas is false)
+  // Inline scroll + zoom state (used when fullCanvas is false; default fitted to viewport)
   const [inlineZoom, setInlineZoom] = useState<number>(1);
-  const [inlineFit, setInlineFit] = useState<boolean>(false);
+  const [inlineFit, setInlineFit] = useState<boolean>(true);
   const [inlineSource, setInlineSource] = useState<boolean>(false);
   const [inlineDragging, setInlineDragging] = useState<boolean>(false);
 
@@ -360,76 +396,122 @@ export function MermaidDiagramCard({
       return;
     }
 
+    if (import.meta.env.SSR) return;
+
     enqueueMermaidTask(async () => {
-      if (cancelled) return;
+      if (cancelled || import.meta.env.SSR) return;
       try {
-        const mod = await import("@streamdown/mermaid");
-        const instance = mod.mermaid.getMermaid({
-          startOnLoad: false,
-          securityLevel: "strict",
-          theme: isLight ? "base" : "dark",
-          flowchart: {
-            useMaxWidth: false,
-            htmlLabels: true,
-            curve: "stepAfter",
-            nodeSpacing: 36,
-            rankSpacing: 52,
-            padding: 16,
-          },
-          themeVariables: isLight
-            ? {
-                background: "#fafafc",
-                primaryColor: "#f4f8ff",
-                primaryTextColor: "#0f172a",
-                primaryBorderColor: "#93c5fd",
-                lineColor: "#64748b",
-                secondaryColor: "#fffaf5",
-                tertiaryColor: "#f8fafc",
-                clusterBkg: "#f1f5f9",
-                clusterBorder: "#cbd5e1",
-                edgeLabelBackground: "#fafafc",
-                fontSize: "13px",
-                fontFamily: "var(--mf-font, 'Geist', sans-serif)",
-              }
-            : {
-                background: "#111116",
-                primaryColor: "#1e293b",
-                primaryTextColor: "#f4f4f5",
-                primaryBorderColor: "#60a5fa",
-                lineColor: "#94a3b8",
-                secondaryColor: "#272730",
-                tertiaryColor: "#14141a",
-                clusterBkg: "#15151d",
-                clusterBorder: "#3f3f46",
-                edgeLabelBackground: "#111116",
-                fontSize: "13px",
-                fontFamily: "var(--mf-font, 'Geist', sans-serif)",
-              },
-        });
+        const [{ default: mermaid }, elkMod] = await Promise.all([
+          import.meta.env.SSR ? Promise.resolve({ default: null as any }) : import("mermaid"),
+          import.meta.env.SSR
+            ? Promise.resolve(null)
+            : import("@mermaid-js/layout-elk").catch(() => null),
+        ]);
+        if (!mermaid) return;
+        if (elkMod?.default && !mermaidElkRegistered) {
+          mermaid.registerLayoutLoaders(elkMod.default);
+          mermaidElkRegistered = true;
+        }
+
+        const themeVariables = isLight
+          ? {
+              background: "#fafafc",
+              primaryColor: "#f4f8ff",
+              primaryTextColor: "#0f172a",
+              primaryBorderColor: "#93c5fd",
+              lineColor: "#64748b",
+              secondaryColor: "#fffaf5",
+              tertiaryColor: "#f8fafc",
+              clusterBkg: "#f1f5f9",
+              clusterBorder: "#cbd5e1",
+              edgeLabelBackground: "#fafafc",
+              fontSize: "13px",
+              fontFamily: "var(--mf-font, 'Geist', sans-serif)",
+            }
+          : {
+              background: "#111116",
+              primaryColor: "#1e293b",
+              primaryTextColor: "#f4f4f5",
+              primaryBorderColor: "#60a5fa",
+              lineColor: "#94a3b8",
+              secondaryColor: "#272730",
+              tertiaryColor: "#14141a",
+              clusterBkg: "#15151d",
+              clusterBorder: "#3f3f46",
+              edgeLabelBackground: "#111116",
+              fontSize: "13px",
+              fontFamily: "var(--mf-font, 'Geist', sans-serif)",
+            };
+
+        const initMermaid = (useElk: boolean) => {
+          mermaid.initialize({
+            startOnLoad: false,
+            securityLevel: "strict",
+            theme: isLight ? "base" : "dark",
+            layout: useElk ? "elk" : "dagre",
+            ...(useElk
+              ? {
+                  elk: {
+                    mergeEdges: true,
+                    nodePlacementStrategy: "NETWORK_SIMPLEX",
+                    cycleBreakingStrategy: "GREEDY",
+                  },
+                }
+              : {}),
+            flowchart: {
+              useMaxWidth: false,
+              htmlLabels: true,
+              nodeSpacing: 42,
+              rankSpacing: 64,
+              padding: 18,
+            },
+            themeVariables,
+          });
+        };
 
         const safePrefix = (reactId || "mmd").replace(/^[^a-zA-Z]+/, "") || "mmd";
         const renderWithUniqueId = async (source: string) => {
+          const isFlow = /^\s*(?:flowchart|graph)\b/i.test(source);
+          const tryElk = isFlow && mermaidElkRegistered;
+          initMermaid(tryElk);
           const uid = `devlens-${safePrefix}-${++mermaidRenderSeq}`;
           try {
-            return await instance.render(uid, source);
+            return await mermaid.render(uid, source);
+          } catch (elkErr) {
+            if (!tryElk) throw elkErr;
+            document.getElementById(`d${uid}`)?.remove();
+            initMermaid(false);
+            const fallbackUid = `devlens-${safePrefix}-${++mermaidRenderSeq}`;
+            try {
+              return await mermaid.render(fallbackUid, source);
+            } finally {
+              document.getElementById(`d${fallbackUid}`)?.remove();
+            }
           } finally {
             document.getElementById(`d${uid}`)?.remove();
           }
         };
 
-        try {
-          const result = await renderWithUniqueId(primaryCandidate || fallbackCandidate);
-          if (!cancelled) {
-            setActiveChartSource(primaryCandidate || fallbackCandidate);
-            setSvgMarkup(result.svg);
+        const applyRenderedSvg = (sourceText: string, svgText: string) => {
+          if (cancelled) return;
+          canvasAutoFitRef.current = true;
+          setCanvasFitted(true);
+          setActiveChartSource(sourceText);
+          const parsedSize = parseSvgNaturalDimensions(svgText);
+          if (parsedSize) {
+            setSvgNaturalSize(parsedSize);
           }
+          setSvgMarkup(svgText);
+        };
+
+        try {
+          const targetSource = primaryCandidate || fallbackCandidate;
+          const result = await renderWithUniqueId(targetSource);
+          applyRenderedSvg(targetSource, result.svg);
         } catch (primaryErr) {
           if (fallbackCandidate && fallbackCandidate !== primaryCandidate) {
             const fallbackResult = await renderWithUniqueId(fallbackCandidate);
-            if (!cancelled) {
-              setActiveChartSource(fallbackCandidate);
-              setSvgMarkup(fallbackResult.svg);
-            }
+            applyRenderedSvg(fallbackCandidate, fallbackResult.svg);
           } else {
             throw primaryErr;
           }
@@ -446,22 +528,45 @@ export function MermaidDiagramCard({
     };
   }, [chart, fallbackChart, isLight, reactId, retryNonce]);
 
-  // Measure rendered SVG natural viewBox size so inline scroll/zoom stays crisp and never squished
+  // Measure rendered SVG natural viewBox size as a backup if attribute parsing did not run
   useEffect(() => {
     if (!svgMarkup || inlineSource) return;
+    const parsed = parseSvgNaturalDimensions(svgMarkup);
+    if (parsed) {
+      setSvgNaturalSize((curr) =>
+        curr && curr.w === parsed.w && curr.h === parsed.h ? curr : parsed,
+      );
+      return;
+    }
     const svgEl = inlineSvgRef.current?.querySelector("svg");
     if (!svgEl) return;
 
     const vb = svgEl.viewBox?.baseVal;
-    const rawW = vb && vb.width > 0 ? vb.width : svgEl.getBoundingClientRect().width;
-    const rawH = vb && vb.height > 0 ? vb.height : svgEl.getBoundingClientRect().height;
+    let rawW = vb && vb.width > 0 ? vb.width : 0;
+    let rawH = vb && vb.height > 0 ? vb.height : 0;
+    if (rawW <= 0 || rawH <= 0) {
+      try {
+        const bbox = svgEl.getBBox();
+        if (bbox.width > 0 && bbox.height > 0) {
+          rawW = bbox.width;
+          rawH = bbox.height;
+        }
+      } catch {
+        // ignore detached getBBox errors
+      }
+    }
+    if (rawW <= 0 || rawH <= 0) {
+      const rect = svgEl.getBoundingClientRect();
+      rawW = rect.width;
+      rawH = rect.height;
+    }
     if (rawW > 0 && rawH > 0) {
       setSvgNaturalSize({ w: Math.round(rawW), h: Math.round(rawH) });
     }
   }, [svgMarkup, inlineSource]);
 
   // Apply explicit natural pixel dimensions in fullCanvas (GPU transform handles pan/zoom)
-  // and scrollable dimensions vs 100% width for inline mode
+  // and full-box fit vs scrollable zoom dimensions for inline Onboarding Doc mode
   useEffect(() => {
     if (!svgMarkup || inlineSource) return;
     const svgEl = inlineSvgRef.current?.querySelector("svg");
@@ -471,6 +576,7 @@ export function MermaidDiagramCard({
       if (svgNaturalSize) {
         svgEl.style.width = `${svgNaturalSize.w}px`;
         svgEl.style.maxWidth = "none";
+        svgEl.style.maxHeight = "none";
         svgEl.style.height = `${svgNaturalSize.h}px`;
       }
       return;
@@ -479,15 +585,17 @@ export function MermaidDiagramCard({
     if (inlineFit) {
       svgEl.style.width = "100%";
       svgEl.style.maxWidth = "100%";
+      svgEl.style.maxHeight = compact ? "460px" : "560px";
       svgEl.style.height = "auto";
     } else if (svgNaturalSize) {
       const targetW = Math.max(360, Math.round(svgNaturalSize.w * inlineZoom));
       const targetH = Math.max(220, Math.round(svgNaturalSize.h * inlineZoom));
       svgEl.style.width = `${targetW}px`;
       svgEl.style.maxWidth = "none";
+      svgEl.style.maxHeight = "none";
       svgEl.style.height = `${targetH}px`;
     }
-  }, [fullCanvas, svgMarkup, inlineSource, inlineFit, inlineZoom, svgNaturalSize]);
+  }, [fullCanvas, compact, svgMarkup, inlineSource, inlineFit, inlineZoom, svgNaturalSize]);
 
   // Fit & center the 2D camera in fullCanvas mode
   const fitCanvasToViewport = useCallback(() => {
@@ -546,6 +654,15 @@ export function MermaidDiagramCard({
       ro.disconnect();
     };
   }, [fullCanvas, svgNaturalSize, inlineSource, fitCanvasToViewport]);
+
+  // Re-fit smoothly whenever an external layout trigger changes (e.g. toggling Full Screen)
+  useEffect(() => {
+    if (!fullCanvas || !svgNaturalSize || inlineSource || fitTrigger === undefined) return;
+    const raf = requestAnimationFrame(() => {
+      fitCanvasToViewport();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [fullCanvas, svgNaturalSize, inlineSource, fitTrigger, fitCanvasToViewport]);
 
   // Center the horizontal scrollbar on initial render for inline doc cards
   useEffect(() => {
@@ -638,7 +755,7 @@ export function MermaidDiagramCard({
       // 2. Collect node IDs, click handlers, and metadata
       nodes.forEach((nodeEl) => {
         const idMatch = (nodeEl.id || "").match(/flowchart-(.+)-\d+$/);
-        const nodeId = idMatch?.[1] || nodeEl.getAttribute("data-id") || null;
+        const nodeId = nodeEl.getAttribute("data-id") || idMatch?.[1] || null;
         const rawText = (nodeEl.textContent || "").replace(/\s+/g, " ").trim();
         const titleSpan = nodeEl.querySelector<HTMLElement>(".devlens-node-title, .devlens-node-single");
         const displayTitle = titleSpan?.textContent?.trim() || rawText;
@@ -700,21 +817,26 @@ export function MermaidDiagramCard({
         if (eid) edgeLabelMap.set(eid, lblGroup);
       });
 
-      container.querySelectorAll<SVGPathElement>("path.flowchart-link").forEach((pathEl) => {
-        const eid = pathEl.getAttribute("data-id") || pathEl.id || "";
-        const endpoints = parseMermaidEdgeEndpoints(eid, knownNodeIds);
-        if (!endpoints) return;
-        const origMarker =
-          pathEl.dataset.origMarkerEnd ?? pathEl.getAttribute("marker-end") ?? "";
-        pathEl.dataset.origMarkerEnd = origMarker;
-        edgeEntries.push({
-          pathEl,
-          labelEl: edgeLabelMap.get(eid) ?? null,
-          src: endpoints[0],
-          dst: endpoints[1],
-          origMarkerEnd: origMarker || null,
+      const seenPaths = new Set<SVGPathElement>();
+      container
+        .querySelectorAll<SVGPathElement>("path.flowchart-link, g.edgePaths path")
+        .forEach((pathEl) => {
+          if (seenPaths.has(pathEl)) return;
+          seenPaths.add(pathEl);
+          const eid = pathEl.getAttribute("data-id") || pathEl.id || "";
+          const endpoints = parseMermaidEdgeEndpoints(eid, knownNodeIds);
+          if (!endpoints) return;
+          const origMarker =
+            pathEl.dataset.origMarkerEnd ?? pathEl.getAttribute("marker-end") ?? "";
+          pathEl.dataset.origMarkerEnd = origMarker;
+          edgeEntries.push({
+            pathEl,
+            labelEl: edgeLabelMap.get(eid) ?? null,
+            src: endpoints[0],
+            dst: endpoints[1],
+            origMarkerEnd: origMarker || null,
+          });
         });
-      });
 
       // Snapshot original inline styles on node shapes once so hover cleanup restores Mermaid classDef borders cleanly
       nodes.forEach((n) => {

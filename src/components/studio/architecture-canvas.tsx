@@ -967,6 +967,7 @@ export function ArchitectureCanvas({
               externalDiagramUrl={externalDiagramUrl}
               theme={theme}
               fullCanvas
+              fitTrigger={isFullscreen}
               onSelectFile={handleSelectDiagramFile}
               knownFiles={knownFilesList}
             />

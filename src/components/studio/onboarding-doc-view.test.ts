@@ -5,6 +5,7 @@ import {
   DIAGRAM_MAX_ZOOM,
   DIAGRAM_MIN_ZOOM,
   parseMermaidEdgeEndpoints,
+  parseSvgNaturalDimensions,
   resolveDiagramFilePath,
   sanitizeMermaidSyntax,
 } from "./mermaid-diagram";
@@ -271,7 +272,7 @@ Clients manage OAuth2 refresh and caching in [[src/client.py]].
     const fitted = computeFitTransform(1400, 800, 2800, 700);
     expect(fitted.zoom).toBeGreaterThanOrEqual(DIAGRAM_MIN_ZOOM);
     expect(fitted.zoom).toBeLessThan(0.6);
-    expect(fitted.x).toBeGreaterThanOrEqual(50);
+    expect(fitted.x).toBeGreaterThanOrEqual(48);
     expect(fitted.y).toBeGreaterThanOrEqual(76);
 
     // Zooming at cursor (600, 320) keeps the world point directly under the cursor pinned
@@ -289,5 +290,13 @@ Clients manage OAuth2 refresh and caching in [[src/client.py]].
     // Clamps zoom safely within min/max bounds
     expect(computeCursorZoomTransform(start, 99, anchorX, anchorY).zoom).toBe(DIAGRAM_MAX_ZOOM);
     expect(computeCursorZoomTransform(start, 0.01, anchorX, anchorY).zoom).toBe(DIAGRAM_MIN_ZOOM);
+
+    // Parses Mermaid root SVG viewBox dimensions reliably (never defaulting to 300x150)
+    expect(
+      parseSvgNaturalDimensions('<svg id="m1" viewBox="0 0 2005.7 2459.5" width="100%"></svg>'),
+    ).toEqual({ w: 2006, h: 2460 });
+    expect(
+      parseSvgNaturalDimensions('<svg width="1600px" height="900px"></svg>'),
+    ).toEqual({ w: 1600, h: 900 });
   });
 });
