@@ -113,7 +113,7 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
       const rawMsg = err instanceof Error ? err.message : "";
       const msg =
         /incorrect|invalid/i.test(rawMsg) || !rawMsg
-          ? "Nice try. Only Karan knows the passcode."
+          ? "Only Karan knows."
           : rawMsg;
       setPassError(msg);
       setShakeNonce((n) => n + 1);
@@ -199,6 +199,7 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
     <div style={{ display: "inline-flex", alignItems: "center", gap: 10, flexWrap: "wrap", justifyContent: "center" }}>
       <button
         type="button"
+        className="dx-auth-pill-btn"
         onClick={() => {
           setPassError("");
           setActiveDrawer((curr) => (curr === "passcode" ? "none" : "passcode"));
@@ -206,7 +207,6 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
         onPointerEnter={() => setPassBtnHover(true)}
         onPointerLeave={() => setPassBtnHover(false)}
         aria-expanded={showPasscodeInput}
-        title="Skip GitHub login with Karan's secret passcode"
         style={{
           minHeight: 44,
           padding: "0 20px",
@@ -217,35 +217,29 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
           justifyContent: "center",
           gap: 8,
           fontSize: "0.9375rem",
-          fontWeight: 600,
+          fontWeight: 500,
           boxSizing: "border-box",
-          border: `2px solid ${showPasscodeInput || passBtnHover ? "#ea580c" : "#0d0e12"}`,
-          backgroundColor: showPasscodeInput || passBtnHover ? "#0d0e12" : "#fff7ed",
-          color: showPasscodeInput || passBtnHover ? "#ffffff" : "#0d0e12",
-          boxShadow: showPasscodeInput
-            ? "0 10px 26px rgba(234, 88, 12, 0.24)"
+          border: "2px solid #1B1C20",
+          backgroundColor: showPasscodeInput
+            ? "#0a0a0a"
             : passBtnHover
-              ? "0 6px 18px rgba(13, 14, 18, 0.16)"
-              : "0 2px 8px rgba(234, 88, 12, 0.1)",
-          transform: passBtnHover && !showPasscodeInput ? "translateY(-1px)" : "translateY(0)",
-          transition: "all 0.16s ease",
+              ? "#f3f4f6"
+              : "#ffffff",
+          color: showPasscodeInput ? "#ffffff" : "#1B1C20",
+          transition: "background-color 0.15s ease, color 0.15s ease",
         }}
       >
-        <span
-          aria-hidden="true"
-          style={{
-            width: 7,
-            height: 7,
-            borderRadius: "50%",
-            backgroundColor: showPasscodeInput ? "#34d399" : "#ea580c",
-            flexShrink: 0,
-          }}
-        />
-        <span>{showPasscodeInput ? "Lock It Back" : "Karan's Key"}</span>
+        {showPasscodeInput ? (
+          <LockOpen size={15} aria-hidden="true" />
+        ) : (
+          <Lock size={15} aria-hidden="true" />
+        )}
+        <span>Only Karan Knows</span>
       </button>
 
       <button
         type="button"
+        className="dx-auth-pill-btn"
         onClick={() => {
           setPatError("");
           setActiveDrawer((curr) => (curr === "pat" ? "none" : "pat"));
@@ -266,13 +260,13 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
           fontWeight: 500,
           boxSizing: "border-box",
           border: "2px solid #1B1C20",
-          backgroundColor: showPatInput || patBtnHover ? "#f3f4f6" : "#ffffff",
-          color: "#1B1C20",
-          transition: "all 0.15s ease",
+          backgroundColor: showPatInput ? "#0a0a0a" : patBtnHover ? "#f3f4f6" : "#ffffff",
+          color: showPatInput ? "#ffffff" : "#1B1C20",
+          transition: "background-color 0.15s ease, color 0.15s ease",
         }}
       >
         <KeyRound size={15} aria-hidden="true" />
-        <span>{showPatInput ? "Hide Token" : "Use Access Token"}</span>
+        <span>Use Access Token</span>
       </button>
     </div>
   );
@@ -282,195 +276,138 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
       {showPasscodeInput && (
         <motion.div
           key={`passcode-${shakeNonce}`}
-          initial={{ opacity: 0, y: -10, scale: 0.97 }}
+          initial={{ opacity: 0, y: -6 }}
           animate={{
             opacity: 1,
             y: 0,
-            scale: 1,
-            x: shakeNonce > 0 ? [0, -8, 8, -5, 5, 0] : 0,
+            x: shakeNonce > 0 ? [0, -6, 6, -4, 4, 0] : 0,
           }}
-          exit={{ opacity: 0, y: -8, scale: 0.97 }}
-          transition={{ duration: shakeNonce > 0 ? 0.34 : 0.2 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: shakeNonce > 0 ? 0.28 : 0.15 }}
           style={{
-            marginTop: 14,
+            marginTop: 10,
             width: "100%",
-            maxWidth: "min(460px, calc(100vw - 32px))",
+            maxWidth: "min(390px, calc(100vw - 32px))",
             zIndex: 15,
             position: "relative",
           }}
         >
           <form
+            className="dx-auth-pass-form"
             onSubmit={handlePasscodeSubmit}
             style={{
               display: "flex",
-              flexDirection: "column",
-              gap: 11,
-              backgroundColor: "#0d0e12",
-              border: `1px solid ${passUnlocked ? "rgba(52, 211, 153, 0.55)" : "rgba(255, 255, 255, 0.14)"}`,
-              boxShadow:
-                "0 20px 44px rgba(9, 9, 11, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.1)",
-              borderRadius: 20,
-              padding: "16px 18px",
-              textAlign: "left",
-              color: "#ffffff",
+              alignItems: "center",
+              gap: 6,
+              backgroundColor: "#ffffff",
+              border: `1.5px solid ${passError ? "#b91c1c" : "#1B1C20"}`,
+              boxShadow: "0 6px 20px rgba(0, 0, 0, 0.08)",
+              borderRadius: 999,
+              padding: "4px 5px 4px 14px",
             }}
           >
-            <div
+            <label htmlFor="devlens-studio-passcode" className="sr-only">
+              Only Karan knows passcode
+            </label>
+            <input
+              id="devlens-studio-passcode"
+              className="dx-auth-pass-input"
+              type={showPassChars ? "text" : "password"}
+              autoComplete="current-password"
+              placeholder="Only Karan knows..."
+              value={passValue}
+              onChange={(e) => {
+                setPassValue(e.target.value);
+                if (passError) setPassError("");
+              }}
               style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
+                flex: 1,
+                minWidth: 0,
+                border: "none",
+                backgroundColor: "transparent",
                 fontFamily: "var(--mf-mono, ui-monospace, monospace)",
-                fontSize: "0.6875rem",
-                letterSpacing: "0.06em",
-                color: "#a1a1aa",
+                fontSize: "0.84rem",
+                color: "#0a0a0a",
+                padding: "6px 0",
               }}
-            >
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-                <span
-                  aria-hidden="true"
-                  style={{
-                    width: 7,
-                    height: 7,
-                    borderRadius: "50%",
-                    backgroundColor: passUnlocked ? "#34d399" : "#c2410c",
-                    boxShadow: passUnlocked
-                      ? "0 0 8px rgba(52, 211, 153, 0.8)"
-                      : "0 0 8px rgba(234, 88, 12, 0.65)",
-                    transition: "all 0.2s ease",
-                  }}
-                />
-                <span style={{ color: passUnlocked ? "#34d399" : "#f4f4f5", fontWeight: 600 }}>
-                  {passUnlocked ? "DOOR OPEN" : "KARAN'S BACKSTAGE PASS"}
-                </span>
-              </span>
-              <span style={{ color: "#fb923c" }}>ONLY KARAN KNOWS</span>
-            </div>
-
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <div style={{ position: "relative", flex: 1, display: "flex", alignItems: "center" }}>
-                <label htmlFor="devlens-studio-passcode" className="sr-only">
-                  Karan's Secret Passcode
-                </label>
-                <input
-                  id="devlens-studio-passcode"
-                  type={showPassChars ? "text" : "password"}
-                  autoComplete="current-password"
-                  placeholder="Only Karan knows this..."
-                  value={passValue}
-                  onChange={(e) => {
-                    setPassValue(e.target.value);
-                    if (passError) setPassError("");
-                  }}
-                  style={{
-                    width: "100%",
-                    padding: "10px 40px 10px 14px",
-                    borderRadius: 12,
-                    border: "1px solid rgba(255, 255, 255, 0.16)",
-                    fontFamily: "var(--mf-mono, ui-monospace, monospace)",
-                    fontSize: "0.875rem",
-                    letterSpacing: showPassChars || !passValue ? "0.02em" : "0.14em",
-                    backgroundColor: "#16181f",
-                    color: "#ffffff",
-                    boxSizing: "border-box",
-                  }}
-                  autoFocus
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassChars((v) => !v)}
-                  aria-label={showPassChars ? "Hide passcode" : "Show passcode"}
-                  style={{
-                    position: "absolute",
-                    right: 6,
-                    width: 30,
-                    height: 30,
-                    borderRadius: 8,
-                    border: "none",
-                    backgroundColor: "transparent",
-                    color: "#a1a1aa",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    cursor: "pointer",
-                  }}
-                >
-                  {showPassChars ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
-                </button>
-              </div>
-
-              <button
-                type="submit"
-                disabled={passLoading || passUnlocked || !passValue.trim()}
-                style={{
-                  backgroundColor: passUnlocked ? "#34d399" : "#c2410c",
-                  color: passUnlocked ? "#052e16" : "#ffffff",
-                  border: "none",
-                  borderRadius: 12,
-                  padding: "10px 18px",
-                  minHeight: 40,
-                  fontSize: "0.8125rem",
-                  fontWeight: 600,
-                  cursor: passLoading || passUnlocked || !passValue.trim() ? "not-allowed" : "pointer",
-                  opacity: passLoading || !passValue.trim() ? 0.55 : 1,
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  whiteSpace: "nowrap",
-                  transition: "all 0.16s ease",
-                }}
-              >
-                {passLoading ? (
-                  <>
-                    <Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} aria-hidden="true" />
-                    <span>Checking</span>
-                  </>
-                ) : passUnlocked ? (
-                  <>
-                    <CheckCircle2 size={14} aria-hidden="true" />
-                    <span>Welcome In</span>
-                  </>
-                ) : (
-                  <>
-                    <LockOpen size={14} aria-hidden="true" />
-                    <span>Let Me In</span>
-                  </>
-                )}
-              </button>
-            </div>
-
-            <div
+              autoFocus
+            />
+            <button
+              type="button"
+              className="dx-auth-pill-btn"
+              onClick={() => setShowPassChars((v) => !v)}
+              aria-label={showPassChars ? "Hide passcode" : "Show passcode"}
               style={{
-                fontSize: "0.75rem",
-                color: "#a1a1aa",
-                lineHeight: 1.45,
+                width: 34,
+                height: 34,
+                borderRadius: 999,
+                border: "none",
+                backgroundColor: "transparent",
+                color: "#52525b",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+                flexShrink: 0,
               }}
             >
-              Standing next to Karan? Have him type the magic words to skip GitHub login and open{" "}
-              <span style={{ color: "#f4f4f5", fontFamily: "var(--mf-mono, monospace)" }}>{cleanRepo}</span>.
-            </div>
-
-            {passError && (
-              <div
-                role="alert"
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 7,
-                  fontSize: "0.75rem",
-                  color: "#fecaca",
-                  backgroundColor: "rgba(220, 38, 38, 0.16)",
-                  padding: "8px 12px",
-                  borderRadius: 10,
-                  border: "1px solid rgba(248, 113, 113, 0.35)",
-                }}
-              >
-                <ShieldAlert size={14} style={{ flexShrink: 0 }} aria-hidden="true" />
-                <span>{passError}</span>
-              </div>
-            )}
+              {showPassChars ? (
+                <EyeOff size={15} aria-hidden="true" />
+              ) : (
+                <Eye size={15} aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="submit"
+              className="dx-auth-pill-btn"
+              disabled={passLoading || passUnlocked || !passValue.trim()}
+              style={{
+                backgroundColor:
+                  passLoading || (!passUnlocked && !passValue.trim()) ? "#e5e7eb" : "#0a0a0a",
+                color:
+                  passLoading || (!passUnlocked && !passValue.trim()) ? "#52525b" : "#ffffff",
+                border: "none",
+                borderRadius: 999,
+                padding: "0 16px",
+                minHeight: 36,
+                fontSize: "0.8125rem",
+                fontWeight: 600,
+                cursor:
+                  passLoading || passUnlocked || !passValue.trim() ? "not-allowed" : "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                whiteSpace: "nowrap",
+                flexShrink: 0,
+                transition: "background-color 0.15s ease, color 0.15s ease",
+              }}
+            >
+              {passLoading ? (
+                <Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} aria-hidden="true" />
+              ) : passUnlocked ? (
+                <CheckCircle2 size={14} aria-hidden="true" />
+              ) : null}
+              <span>{passLoading ? "Checking" : passUnlocked ? "Unlocked" : "Unlock"}</span>
+            </button>
           </form>
+
+          {passError && (
+            <div
+              role="alert"
+              style={{
+                marginTop: 6,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                fontSize: "0.75rem",
+                fontWeight: 500,
+                color: "#b91c1c",
+              }}
+            >
+              <ShieldAlert size={13} aria-hidden="true" />
+              <span>{passError}</span>
+            </div>
+          )}
         </motion.div>
       )}
 
@@ -633,6 +570,24 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
         backgroundColor: "#ffffff",
       }}
     >
+      <style>{`
+        .dx-auth-pill-btn:focus-visible,
+        .dx-auth-pass-form:focus-within {
+          outline: 2px solid #0a0a0a;
+          outline-offset: 2px;
+        }
+        .dx-auth-pass-input:focus {
+          outline: none;
+        }
+        .dx-auth-pass-input::placeholder {
+          color: #52525b;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .dx-auth-pill-btn {
+            transition: none !important;
+          }
+        }
+      `}</style>
       <Hoopshots404
         codeVariant="401"
         wallColor="#ffffff"
@@ -641,8 +596,8 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
         textColor="#0a0a0a"
         mutedColor="#4b5563"
         buttonColor="#0a0a0a"
-        topPadding={68}
-        numeralFont={{ fontSize: 215 }}
+        topPadding={42}
+        numeralFont={{ fontSize: 205 }}
         playTitle="Sign in to access the workspace"
         playText={`Connect your GitHub account to open ${cleanRepo}.\nOr take a few shots while you're here.`}
         winTitle="Nice shot. {made} of {total} made."
