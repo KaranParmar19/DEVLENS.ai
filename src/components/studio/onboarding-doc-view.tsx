@@ -2888,21 +2888,12 @@ export function OnboardingDocView({
                             verticalFallback
                           ? verticalFallback
                           : heroSplit.mermaidCode;
-                    const extUrl =
-                      pipelineDiagram?.externalUrl ||
-                      (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoLabel.trim())
-                        ? `https://gitdiagram.com/${repoLabel.trim()}`
-                        : null);
                     return (
                       <div className="devlens-wiki-hero-split">
                         <MermaidDiagramCard
                           chart={heroChart}
                           fallbackChart={verticalFallback}
                           title={`${repoLabel} Architecture`}
-                          sourceLabel={
-                            pipelineDiagram?.source === "gitdiagram" ? "GitDiagram" : null
-                          }
-                          externalDiagramUrl={extUrl}
                           theme={theme}
                           compact
                           onSelectFile={onSelectFile}

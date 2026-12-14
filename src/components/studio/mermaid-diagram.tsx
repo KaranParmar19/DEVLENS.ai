@@ -5,10 +5,6 @@ interface MermaidDiagramCardProps {
   /** Optional verified fallback Mermaid chart rendered automatically if `chart` fails to parse. */
   fallbackChart?: string | null;
   title?: string;
-  /** Optional source attribution badge (e.g. "GitDiagram" when fetched via GitDiagram pipeline). */
-  sourceLabel?: string | null;
-  /** Optional link to view or generate the repo directly on gitdiagram.com. */
-  externalDiagramUrl?: string | null;
   theme?: "dark" | "light";
   compact?: boolean;
   /** Renders as a full-bleed interactive canvas stage (used in the main Studio "Diagram" view). */
@@ -307,8 +303,6 @@ export function MermaidDiagramCard({
   chart,
   fallbackChart = null,
   title = "System Architecture",
-  sourceLabel = null,
-  externalDiagramUrl = null,
   theme = "light",
   compact = false,
   fullCanvas = false,
@@ -1661,41 +1655,6 @@ export function MermaidDiagramCard({
               >
                 Inspect
               </button>
-
-              {externalDiagramUrl && (
-                <a
-                  href={externalDiagramUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title={
-                    sourceLabel === "GitDiagram"
-                      ? "Loaded live from GitDiagram. Open on gitdiagram.com"
-                      : "Open or generate on gitdiagram.com"
-                  }
-                  style={{
-                    ...inlineBtnStyle(
-                      sourceLabel === "GitDiagram"
-                        ? isLight
-                          ? "#f5f3ff"
-                          : "rgba(124, 58, 237, 0.22)"
-                        : controlBg,
-                      sourceLabel === "GitDiagram"
-                        ? isLight
-                          ? "#c4b5fd"
-                          : "rgba(167, 139, 250, 0.45)"
-                        : borderColor,
-                      sourceLabel === "GitDiagram"
-                        ? isLight
-                          ? "#5b21b6"
-                          : "#ddd6fe"
-                        : primaryText,
-                    ),
-                    textDecoration: "none",
-                  }}
-                >
-                  {sourceLabel === "GitDiagram" ? "GitDiagram ✓ ↗" : "GitDiagram ↗"}
-                </a>
-              )}
             </div>
           </div>
         )}
@@ -2028,28 +1987,6 @@ export function MermaidDiagramCard({
               >
                 {copied ? "Copied" : "Copy"}
               </button>
-              {externalDiagramUrl && (
-                <a
-                  href={externalDiagramUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title={
-                    sourceLabel === "GitDiagram"
-                      ? "Diagram loaded from GitDiagram. Open on gitdiagram.com"
-                      : "Open or generate on gitdiagram.com"
-                  }
-                  style={{
-                    ...inlineBtnStyle(
-                      sourceLabel === "GitDiagram" ? (isLight ? "#f5f3ff" : "rgba(124,58,237,0.22)") : controlBg,
-                      sourceLabel === "GitDiagram" ? (isLight ? "#c4b5fd" : "rgba(167,139,250,0.45)") : borderColor,
-                      sourceLabel === "GitDiagram" ? (isLight ? "#5b21b6" : "#ddd6fe") : primaryText,
-                    ),
-                    textDecoration: "none",
-                  }}
-                >
-                  {sourceLabel === "GitDiagram" ? "GitDiagram ✓ ↗" : "GitDiagram ↗"}
-                </a>
-              )}
             </div>
           </>
         )}

@@ -77,13 +77,6 @@ export function ArchitectureCanvas({
     }
     return extractPrimaryMermaidDiagram(onboardingMarkdown, graphData);
   }, [pipelineDiagram, onboardingMarkdown, graphData]);
-  const externalDiagramUrl = useMemo(() => {
-    if (pipelineDiagram?.externalUrl) return pipelineDiagram.externalUrl;
-    const cleanSlug = repoLabel.trim().replace(/^\/+|\/+$/g, "");
-    return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleanSlug)
-      ? `https://gitdiagram.com/${cleanSlug}`
-      : null;
-  }, [pipelineDiagram, repoLabel]);
   const knownFilesList = useMemo(
     () => nodes.map((n) => n.path).filter((p): p is string => Boolean(p)),
     [nodes],
@@ -963,8 +956,6 @@ export function ArchitectureCanvas({
               chart={diagramCode}
               fallbackChart={fallbackDiagramCode}
               title={`${repoLabel} Architecture`}
-              sourceLabel={pipelineDiagram?.source === "gitdiagram" ? "GitDiagram" : null}
-              externalDiagramUrl={externalDiagramUrl}
               theme={theme}
               fullCanvas
               fitTrigger={isFullscreen}
