@@ -1,4 +1,12 @@
 import { describe, it, expect } from "vitest";
+import {
+  buildStudioAccessSetCookie,
+  constantTimeEqual,
+  parseCookieValue,
+  signStudioAccessToken,
+  STUDIO_ACCESS_COOKIE,
+  verifyStudioAccessToken,
+} from "@/lib/studio-access";
 
 describe("GitHubAuthGate logic and repo parsing", () => {
   function parseCleanRepo(repoUrl: string) {
@@ -55,5 +63,27 @@ describe("GitHubAuthGate logic and repo parsing", () => {
 
     expect(fillTemplate(winTitle, vars)).toBe("Nice shot. 3 of 5 made.");
     expect(fillTemplate(loseTitle, vars)).toBe("3 of 5 made.");
+  });
+
+  it("signs, verifies, and rejects tampered or expired Studio passcode cookies", async () => {
+    const secret = "owner-demo-secret-42";
+    const now = 1_800_000_000_000;
+    const token = await signStudioAccessToken(secret, now + 60_000);
+
+    expect(await verifyStudioAccessToken(token, secret, now)).toBe(true);
+    expect(await verifyStudioAccessToken(token, "wrong-secret", now)).toBe(false);
+    expect(await verifyStudioAccessToken(`${token}a`, secret, now)).toBe(false);
+    expect(await verifyStudioAccessToken(token, secret, now + 120_000)).toBe(false);
+    expect(await constantTimeEqual("my-pass", "my-pass")).toBe(true);
+    expect(await constantTimeEqual("my-pass", "my-pass-2")).toBe(false);
+
+    const setCookie = buildStudioAccessSetCookie(token, true);
+    expect(setCookie).toContain(`${STUDIO_ACCESS_COOKIE}=`);
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("SameSite=Lax");
+    expect(setCookie).toContain("Secure");
+
+    const parsed = parseCookieValue(`other=1; ${STUDIO_ACCESS_COOKIE}=${encodeURIComponent(token)}`, STUDIO_ACCESS_COOKIE);
+    expect(parsed).toBe(token);
   });
 });

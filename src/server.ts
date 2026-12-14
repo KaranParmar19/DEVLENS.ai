@@ -2,6 +2,14 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError, isAbortError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
+import {
+  buildStudioAccessSetCookie,
+  constantTimeEqual,
+  parseCookieValue,
+  signStudioAccessToken,
+  STUDIO_ACCESS_COOKIE,
+  verifyStudioAccessToken,
+} from "./lib/studio-access";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -18,6 +26,7 @@ type ExecutionContextLike = {
 
 type WorkerEnv = {
   BACKEND_HEALTH_URL?: string;
+  STUDIO_ACCESS_PASSWORD?: string;
 };
 
 const DEFAULT_API_BASE = (
@@ -216,12 +225,112 @@ async function handleGitDiagramProxy(request: Request): Promise<Response> {
   }
 }
 
+function resolveStudioPasscode(env?: WorkerEnv): string {
+  const fromWorker = env?.STUDIO_ACCESS_PASSWORD?.trim();
+  if (fromWorker) return fromWorker;
+  const fromProcess =
+    typeof process !== "undefined" ? process.env?.STUDIO_ACCESS_PASSWORD?.trim() : undefined;
+  return fromProcess || "";
+}
+
+async function handleStudioAccess(request: Request, env?: WorkerEnv): Promise<Response> {
+  const jsonHeaders = {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+  };
+  const secret = resolveStudioPasscode(env);
+  const reqUrl = new URL(request.url);
+  const isSecure = reqUrl.protocol === "https:";
+
+  if (request.method === "GET") {
+    if (!secret) {
+      return new Response(JSON.stringify({ unlocked: false, configured: false }), {
+        status: 200,
+        headers: jsonHeaders,
+      });
+    }
+    const token = parseCookieValue(request.headers.get("cookie"), STUDIO_ACCESS_COOKIE);
+    const unlocked = await verifyStudioAccessToken(token, secret);
+    return new Response(JSON.stringify({ unlocked, configured: true }), {
+      status: 200,
+      headers: jsonHeaders,
+    });
+  }
+
+  if (request.method === "DELETE") {
+    return new Response(JSON.stringify({ unlocked: false }), {
+      status: 200,
+      headers: {
+        ...jsonHeaders,
+        "set-cookie": buildStudioAccessSetCookie("", isSecure, 0),
+      },
+    });
+  }
+
+  if (request.method === "POST") {
+    if (!secret) {
+      return new Response(
+        JSON.stringify({
+          unlocked: false,
+          error: "Access passcode is not configured on the server yet.",
+        }),
+        { status: 503, headers: jsonHeaders },
+      );
+    }
+
+    let password = "";
+    try {
+      const body = (await request.json()) as { password?: unknown };
+      if (typeof body?.password === "string") {
+        password = body.password.trim();
+      }
+    } catch {
+      return new Response(
+        JSON.stringify({ unlocked: false, error: "Invalid request payload." }),
+        { status: 400, headers: jsonHeaders },
+      );
+    }
+
+    if (!password) {
+      return new Response(
+        JSON.stringify({ unlocked: false, error: "Enter the access passcode." }),
+        { status: 400, headers: jsonHeaders },
+      );
+    }
+
+    const ok = await constantTimeEqual(password, secret);
+    if (!ok) {
+      return new Response(
+        JSON.stringify({ unlocked: false, error: "Incorrect access passcode." }),
+        { status: 401, headers: jsonHeaders },
+      );
+    }
+
+    const signedToken = await signStudioAccessToken(secret);
+    return new Response(JSON.stringify({ unlocked: true, mode: "passcode" }), {
+      status: 200,
+      headers: {
+        ...jsonHeaders,
+        "set-cookie": buildStudioAccessSetCookie(signedToken, isSecure),
+      },
+    });
+  }
+
+  return new Response(JSON.stringify({ error: "Method not allowed" }), {
+    status: 405,
+    headers: jsonHeaders,
+  });
+}
+
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
       const reqUrl = new URL(request.url);
       if (reqUrl.pathname === "/api/gitdiagram" && request.method === "GET") {
         return await handleGitDiagramProxy(request);
+      }
+      if (reqUrl.pathname === "/api/studio-access") {
+        return await handleStudioAccess(request, env as WorkerEnv);
       }
 
       const handler = await getServerEntry();

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   KeyRound,
@@ -6,6 +6,9 @@ import {
   Loader2,
   ShieldAlert,
   Lock,
+  LockOpen,
+  Eye,
+  EyeOff,
   ArrowLeft,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
@@ -38,13 +41,30 @@ function GitHubIcon({ size = 18, className }: { size?: number; className?: strin
 }
 
 export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGateProps) {
-  const { loginWithGitHub, loginWithToken } = useAuth();
+  const { loginWithGitHub, loginWithToken, loginWithPasscode } = useAuth();
 
-  const [showPatInput, setShowPatInput] = useState(false);
+  const [activeDrawer, setActiveDrawer] = useState<"none" | "pat" | "passcode">("none");
   const [patValue, setPatValue] = useState("");
   const [patLoading, setPatLoading] = useState(false);
   const [patError, setPatError] = useState("");
   const [patBtnHover, setPatBtnHover] = useState(false);
+
+  const [passValue, setPassValue] = useState("");
+  const [showPassChars, setShowPassChars] = useState(false);
+  const [passLoading, setPassLoading] = useState(false);
+  const [passUnlocked, setPassUnlocked] = useState(false);
+  const [passError, setPassError] = useState("");
+  const [shakeNonce, setShakeNonce] = useState(0);
+  const [passBtnHover, setPassBtnHover] = useState(false);
+
+  useEffect(() => {
+    if (activeDrawer === "none") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setActiveDrawer("none");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeDrawer]);
 
   const cleanRepo = useMemo(() => {
     return repoUrl
@@ -75,6 +95,26 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
       setPatError(msg);
     } finally {
       setPatLoading(false);
+    }
+  };
+
+  const handlePasscodeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!passValue.trim() || passLoading) return;
+    setPassLoading(true);
+    setPassError("");
+    try {
+      await loginWithPasscode(passValue.trim());
+      setPassUnlocked(true);
+      setTimeout(() => {
+        onSuccess?.();
+      }, 280);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Incorrect access passcode.";
+      setPassError(msg);
+      setShakeNonce((n) => n + 1);
+    } finally {
+      setPassLoading(false);
     }
   };
 
@@ -148,39 +188,273 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
     </header>
   );
 
-  const patToggleBtn = (
-    <button
-      type="button"
-      onClick={() => setShowPatInput((prev) => !prev)}
-      onPointerEnter={() => setPatBtnHover(true)}
-      onPointerLeave={() => setPatBtnHover(false)}
-      style={{
-        minHeight: 44,
-        padding: "0 22px",
-        borderRadius: 999,
-        cursor: "pointer",
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 8,
-        fontSize: "0.9375rem",
-        fontWeight: 500,
-        boxSizing: "border-box",
-        border: "2px solid #1B1C20",
-        backgroundColor: showPatInput || patBtnHover ? "#f3f4f6" : "#ffffff",
-        color: "#1B1C20",
-        transition: "all 0.15s ease",
-      }}
-    >
-      <KeyRound size={15} />
-      <span>{showPatInput ? "Hide Access Token" : "Use Access Token"}</span>
-    </button>
+  const showPatInput = activeDrawer === "pat";
+  const showPasscodeInput = activeDrawer === "passcode";
+
+  const extraActionButtons = (
+    <div style={{ display: "inline-flex", alignItems: "center", gap: 10, flexWrap: "wrap", justifyContent: "center" }}>
+      <button
+        type="button"
+        onClick={() => {
+          setPassError("");
+          setActiveDrawer((curr) => (curr === "passcode" ? "none" : "passcode"));
+        }}
+        onPointerEnter={() => setPassBtnHover(true)}
+        onPointerLeave={() => setPassBtnHover(false)}
+        aria-expanded={showPasscodeInput}
+        style={{
+          minHeight: 44,
+          padding: "0 20px",
+          borderRadius: 999,
+          cursor: "pointer",
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 8,
+          fontSize: "0.9375rem",
+          fontWeight: 500,
+          boxSizing: "border-box",
+          border: "2px solid #0d0e12",
+          backgroundColor: showPasscodeInput || passBtnHover ? "#0d0e12" : "#f4f4f6",
+          color: showPasscodeInput || passBtnHover ? "#ffffff" : "#0d0e12",
+          boxShadow: showPasscodeInput
+            ? "0 8px 24px rgba(13, 14, 18, 0.22)"
+            : "0 2px 6px rgba(13, 14, 18, 0.06)",
+          transition: "all 0.16s ease",
+        }}
+      >
+        {showPasscodeInput ? <LockOpen size={15} aria-hidden="true" /> : <Lock size={15} aria-hidden="true" />}
+        <span>{showPasscodeInput ? "Close Pass" : "Access Pass"}</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          setPatError("");
+          setActiveDrawer((curr) => (curr === "pat" ? "none" : "pat"));
+        }}
+        onPointerEnter={() => setPatBtnHover(true)}
+        onPointerLeave={() => setPatBtnHover(false)}
+        aria-expanded={showPatInput}
+        style={{
+          minHeight: 44,
+          padding: "0 20px",
+          borderRadius: 999,
+          cursor: "pointer",
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 8,
+          fontSize: "0.9375rem",
+          fontWeight: 500,
+          boxSizing: "border-box",
+          border: "2px solid #1B1C20",
+          backgroundColor: showPatInput || patBtnHover ? "#f3f4f6" : "#ffffff",
+          color: "#1B1C20",
+          transition: "all 0.15s ease",
+        }}
+      >
+        <KeyRound size={15} aria-hidden="true" />
+        <span>{showPatInput ? "Hide Token" : "Use Access Token"}</span>
+      </button>
+    </div>
   );
 
-  const patDrawer = (
-    <AnimatePresence>
+  const authDrawer = (
+    <AnimatePresence mode="wait">
+      {showPasscodeInput && (
+        <motion.div
+          key={`passcode-${shakeNonce}`}
+          initial={{ opacity: 0, y: -10, scale: 0.97 }}
+          animate={{
+            opacity: 1,
+            y: 0,
+            scale: 1,
+            x: shakeNonce > 0 ? [0, -8, 8, -5, 5, 0] : 0,
+          }}
+          exit={{ opacity: 0, y: -8, scale: 0.97 }}
+          transition={{ duration: shakeNonce > 0 ? 0.34 : 0.2 }}
+          style={{
+            marginTop: 14,
+            width: "100%",
+            maxWidth: "min(460px, calc(100vw - 32px))",
+            zIndex: 15,
+            position: "relative",
+          }}
+        >
+          <form
+            onSubmit={handlePasscodeSubmit}
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 11,
+              backgroundColor: "#0d0e12",
+              border: `1px solid ${passUnlocked ? "rgba(52, 211, 153, 0.55)" : "rgba(255, 255, 255, 0.14)"}`,
+              boxShadow:
+                "0 20px 44px rgba(9, 9, 11, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.1)",
+              borderRadius: 20,
+              padding: "16px 18px",
+              textAlign: "left",
+              color: "#ffffff",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                fontFamily: "var(--mf-mono, ui-monospace, monospace)",
+                fontSize: "0.6875rem",
+                letterSpacing: "0.06em",
+                color: "#a1a1aa",
+              }}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: "50%",
+                    backgroundColor: passUnlocked ? "#34d399" : "#f4f4f5",
+                    boxShadow: passUnlocked ? "0 0 8px rgba(52, 211, 153, 0.8)" : "none",
+                    transition: "all 0.2s ease",
+                  }}
+                />
+                <span>{passUnlocked ? "ACCESS GRANTED" : "OWNER ACCESS PASS"}</span>
+              </span>
+              <span style={{ color: "#71717a" }}>NO GITHUB LOGIN</span>
+            </div>
+
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <div style={{ position: "relative", flex: 1, display: "flex", alignItems: "center" }}>
+                <label htmlFor="devlens-studio-passcode" className="sr-only">
+                  Studio Access Passcode
+                </label>
+                <input
+                  id="devlens-studio-passcode"
+                  type={showPassChars ? "text" : "password"}
+                  autoComplete="current-password"
+                  placeholder="Enter access passcode"
+                  value={passValue}
+                  onChange={(e) => {
+                    setPassValue(e.target.value);
+                    if (passError) setPassError("");
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: "10px 40px 10px 14px",
+                    borderRadius: 12,
+                    border: "1px solid rgba(255, 255, 255, 0.16)",
+                    fontFamily: "var(--mf-mono, ui-monospace, monospace)",
+                    fontSize: "0.875rem",
+                    letterSpacing: showPassChars || !passValue ? "0.02em" : "0.14em",
+                    backgroundColor: "#16181f",
+                    color: "#ffffff",
+                    boxSizing: "border-box",
+                  }}
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassChars((v) => !v)}
+                  aria-label={showPassChars ? "Hide passcode" : "Show passcode"}
+                  style={{
+                    position: "absolute",
+                    right: 6,
+                    width: 30,
+                    height: 30,
+                    borderRadius: 8,
+                    border: "none",
+                    backgroundColor: "transparent",
+                    color: "#a1a1aa",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                  }}
+                >
+                  {showPassChars ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+                </button>
+              </div>
+
+              <button
+                type="submit"
+                disabled={passLoading || passUnlocked || !passValue.trim()}
+                style={{
+                  backgroundColor: passUnlocked ? "#34d399" : "#ffffff",
+                  color: "#09090b",
+                  border: "none",
+                  borderRadius: 12,
+                  padding: "10px 18px",
+                  minHeight: 40,
+                  fontSize: "0.8125rem",
+                  fontWeight: 600,
+                  cursor: passLoading || passUnlocked || !passValue.trim() ? "not-allowed" : "pointer",
+                  opacity: passLoading || !passValue.trim() ? 0.55 : 1,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  whiteSpace: "nowrap",
+                  transition: "all 0.16s ease",
+                }}
+              >
+                {passLoading ? (
+                  <>
+                    <Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} aria-hidden="true" />
+                    <span>Checking</span>
+                  </>
+                ) : passUnlocked ? (
+                  <>
+                    <CheckCircle2 size={14} aria-hidden="true" />
+                    <span>Unlocked</span>
+                  </>
+                ) : (
+                  <>
+                    <LockOpen size={14} aria-hidden="true" />
+                    <span>Unlock</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div
+              style={{
+                fontSize: "0.74rem",
+                color: "#a1a1aa",
+                lineHeight: 1.4,
+              }}
+            >
+              Opens <span style={{ color: "#e4e4e7", fontFamily: "var(--mf-mono, monospace)" }}>{cleanRepo}</span> directly for public repositories without connecting GitHub.
+            </div>
+
+            {passError && (
+              <div
+                role="alert"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 7,
+                  fontSize: "0.75rem",
+                  color: "#fecaca",
+                  backgroundColor: "rgba(220, 38, 38, 0.16)",
+                  padding: "8px 12px",
+                  borderRadius: 10,
+                  border: "1px solid rgba(248, 113, 113, 0.35)",
+                }}
+              >
+                <ShieldAlert size={14} style={{ flexShrink: 0 }} aria-hidden="true" />
+                <span>{passError}</span>
+              </div>
+            )}
+          </form>
+        </motion.div>
+      )}
+
       {showPatInput && (
         <motion.div
+          key="pat-drawer"
           initial={{ opacity: 0, y: -8, scale: 0.98 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -8, scale: 0.98 }}
@@ -224,7 +498,6 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
                   fontSize: "0.8125rem",
                   backgroundColor: "#ffffff",
                   color: "#111827",
-                  outline: "none",
                 }}
                 autoFocus
               />
@@ -375,8 +648,8 @@ export function GitHubAuthGate({ repoUrl, onClose, onSuccess }: GitHubAuthGatePr
         showConfetti={true}
         showWalkthrough={true}
         topSlot={topHeader}
-        extraActions={patToggleBtn}
-        belowActionsSlot={patDrawer}
+        extraActions={extraActionButtons}
+        belowActionsSlot={authDrawer}
         bottomRightSlot={bottomRightNote}
       />
     </div>
